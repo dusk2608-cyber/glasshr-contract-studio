@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=3" />
 </head>
 <body>
   <!-- Ambient frosted-glass backdrop -->
@@ -49,10 +49,61 @@
           <span class="toggle-label">Chữ đỏ → đen</span>
         </label>
 
-        <button type="button" class="theme-btn" id="btnToggleTheme" title="Chuyển đổi giao diện kính mờ Sáng / Tối">
-          <span id="themeIcon">🌙</span>
-          <span id="themeText">Chế độ tối</span>
-        </button>
+        <div class="theme-picker-wrap" id="themePickerWrap">
+          <button type="button" class="theme-btn" id="btnOpenThemeMenu" title="Chọn giao diện Sáng/Tối và tùy chỉnh màu sắc">
+            <span class="theme-swatch-dot" id="activeThemeDot"></span>
+            <span>Giao diện</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+
+          <div class="theme-popover glass-panel-modal hidden" id="themePopover">
+            <div class="tp-section">
+              <div class="tp-title">Chế độ nền</div>
+              <div class="mode-segment">
+                <button type="button" class="mode-opt active" data-mode="light">☀️ Sáng</button>
+                <button type="button" class="mode-opt" data-mode="dark">🌙 Tối</button>
+              </div>
+            </div>
+
+            <div class="tp-section">
+              <div class="tp-title">Bảng màu kính mờ có sẵn</div>
+              <div class="palette-grid" id="paletteGrid"></div>
+            </div>
+
+            <div class="tp-section">
+              <div class="tp-title">Tự chọn màu theo ý thích</div>
+              <div class="custom-color-row">
+                <label class="color-pick-item">
+                  <span>Màu chính</span>
+                  <input type="color" id="pickAccent" value="#2563eb" />
+                </label>
+                <label class="color-pick-item">
+                  <span>Nền 1</span>
+                  <input type="color" id="pickBg1" value="#dceeff" />
+                </label>
+                <label class="color-pick-item">
+                  <span>Nền 2</span>
+                  <input type="color" id="pickBg2" value="#f0e9ff" />
+                </label>
+              </div>
+            </div>
+
+            <div class="tp-section">
+              <div class="tp-title-row">
+                <span class="tp-title" style="margin:0">Độ mờ kính (Blur)</span>
+                <span class="muted-xs" id="blurValLabel">22px</span>
+              </div>
+              <input type="range" id="pickBlur" class="glass-range" min="8" max="36" value="22" />
+            </div>
+
+            <div class="tp-footer">
+              <button type="button" class="btn btn-ghost btn-xs" id="btnResetTheme">Mặc định</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btnCloseTheme">Xong</button>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -494,7 +545,7 @@
   <div id="toastBox" class="toast-box"></div>
 
   <script src="./vendor/jszip.min.js"></script>
-  <script src="./docx_engine.js"></script>
-  <script src="./app.js"></script>
+  <script src="./docx_engine.js?v=3"></script>
+  <script src="./app.js?v=3"></script>
 </body>
 </html>

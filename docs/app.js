@@ -2,9 +2,71 @@
 
 const STORAGE_OPTIONS_KEY = "glasshr_options_v1";
 const STORAGE_CUSTOM_TPLS_KEY = "glasshr_custom_templates_v1";
-const STORAGE_THEME_KEY = "glasshr_theme_v1";
+const STORAGE_THEME_CFG_KEY = "glasshr_theme_cfg_v2";
 const IDB_NAME = "GlassHR_Templates_DB";
 const IDB_STORE = "files";
+
+const THEME_PALETTES = [
+  {
+    id: "ocean",
+    name: "Xanh Đại Dương",
+    accent: "#2563eb",
+    accent2: "#0ea5e9",
+    light: { bg1: "#dceeff", bg2: "#eaf3ff", bg3: "#f0e9ff", bg4: "#dff5f2", orb1: "#7dd3fc", orb2: "#c4b5fd", orb3: "#6ee7b7", orb4: "#fbcfe8" },
+    dark: { bg1: "#071324", bg2: "#0c1d38", bg3: "#151633", bg4: "#09212c", orb1: "#0284c7", orb2: "#4f46e5", orb3: "#0d9488", orb4: "#2563eb" },
+  },
+  {
+    id: "violet",
+    name: "Tím Oải Hương",
+    accent: "#7c3aed",
+    accent2: "#a855f7",
+    light: { bg1: "#ede9fe", bg2: "#f5f3ff", bg3: "#fce7f3", bg4: "#e0e7ff", orb1: "#c4b5fd", orb2: "#f9a8d4", orb3: "#a5b4fc", orb4: "#ddd6fe" },
+    dark: { bg1: "#120a26", bg2: "#1c1238", bg3: "#251133", bg4: "#121530", orb1: "#7c3aed", orb2: "#db2777", orb3: "#6366f1", orb4: "#9333ea" },
+  },
+  {
+    id: "emerald",
+    name: "Ngọc Lục Bảo",
+    accent: "#059669",
+    accent2: "#14b8a6",
+    light: { bg1: "#d1fae5", bg2: "#ecfdf5", bg3: "#cffafe", bg4: "#e0f2fe", orb1: "#6ee7b7", orb2: "#5eead4", orb3: "#7dd3fc", orb4: "#a7f3d0" },
+    dark: { bg1: "#041c18", bg2: "#082924", bg3: "#08242e", bg4: "#071b24", orb1: "#059669", orb2: "#0d9488", orb3: "#0284c7", orb4: "#10b981" },
+  },
+  {
+    id: "sakura",
+    name: "Hồng Anh Đào",
+    accent: "#e11d48",
+    accent2: "#ec4899",
+    light: { bg1: "#ffe4e6", bg2: "#fff1f2", bg3: "#fce7f3", bg4: "#fef3c7", orb1: "#fda4af", orb2: "#f9a8d4", orb3: "#fcd34d", orb4: "#f472b6" },
+    dark: { bg1: "#210913", bg2: "#2d0f20", bg3: "#22102c", bg4: "#1b0d1a", orb1: "#e11d48", orb2: "#db2777", orb3: "#9333ea", orb4: "#f43f5e" },
+  },
+  {
+    id: "sunset",
+    name: "Cam Hoàng Hôn",
+    accent: "#ea580c",
+    accent2: "#f59e0b",
+    light: { bg1: "#ffedd5", bg2: "#fff7ed", bg3: "#fef3c7", bg4: "#ffe4e6", orb1: "#fdba74", orb2: "#fcd34d", orb3: "#fda4af", orb4: "#fb923c" },
+    dark: { bg1: "#1f1007", bg2: "#2c160a", bg3: "#26121a", bg4: "#1c130a", orb1: "#ea580c", orb2: "#d97706", orb3: "#e11d48", orb4: "#f59e0b" },
+  },
+  {
+    id: "slate",
+    name: "Bạch Kim Tối Giản",
+    accent: "#475569",
+    accent2: "#64748b",
+    light: { bg1: "#e2e8f0", bg2: "#f1f5f9", bg3: "#e5e7eb", bg4: "#eef2f6", orb1: "#cbd5e1", orb2: "#94a3b8", orb3: "#cbd5e1", orb4: "#e2e8f0" },
+    dark: { bg1: "#090d14", bg2: "#111827", bg3: "#18202c", bg4: "#0f172a", orb1: "#334155", orb2: "#475569", orb3: "#1e293b", orb4: "#64748b" },
+  },
+];
+
+let themeCfg = {
+  mode: "light",
+  paletteId: "ocean",
+  custom: false,
+  accent: "#2563eb",
+  accent2: "#0ea5e9",
+  bg1: "#dceeff",
+  bg2: "#f0e9ff",
+  blur: 22,
+};
 
 const state = {
   templates: [],
@@ -876,17 +938,137 @@ function saveNewOption(category, value) {
 }
 
 // ---------------------------------------------------------------------------
-// Light / Dark Frosted Glass Theme Switcher
+// Frosted Glass Theme & Color Studio
 // ---------------------------------------------------------------------------
 
-function applyTheme(theme) {
-  const isDark = theme === "dark";
+function hexToRgba(hex, alpha) {
+  const clean = (hex || "#2563eb").replace("#", "");
+  if (clean.length !== 6) return `rgba(37,99,235,${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function applyThemeConfig(save = true) {
+  const root = document.documentElement;
+  const isDark = themeCfg.mode === "dark";
   document.body.setAttribute("data-theme", isDark ? "dark" : "light");
-  const icon = document.getElementById("themeIcon");
-  const text = document.getElementById("themeText");
-  if (icon) icon.textContent = isDark ? "☀️" : "🌙";
-  if (text) text.textContent = isDark ? "Chế độ sáng" : "Chế độ tối";
-  localStorage.setItem(STORAGE_THEME_KEY, isDark ? "dark" : "light");
+
+  const pal = THEME_PALETTES.find((p) => p.id === themeCfg.paletteId) || THEME_PALETTES[0];
+  const tone = isDark ? pal.dark : pal.light;
+
+  const accent = themeCfg.custom ? themeCfg.accent : pal.accent;
+  const accent2 = themeCfg.custom ? themeCfg.accent2 || themeCfg.accent : pal.accent2;
+  const bg1 = themeCfg.custom ? themeCfg.bg1 : tone.bg1;
+  const bg2 = themeCfg.custom ? themeCfg.bg2 : tone.bg2;
+  const bg3 = themeCfg.custom ? themeCfg.bg2 : tone.bg3;
+  const bg4 = themeCfg.custom ? themeCfg.bg1 : tone.bg4;
+
+  root.style.setProperty("--accent", accent);
+  root.style.setProperty("--accent-2", accent2);
+  root.style.setProperty("--accent-glow", hexToRgba(accent, 0.28));
+  root.style.setProperty("--bg-1", bg1);
+  root.style.setProperty("--bg-2", bg2);
+  root.style.setProperty("--bg-3", bg3);
+  root.style.setProperty("--bg-4", bg4);
+  root.style.setProperty("--orb-1", themeCfg.custom ? accent : tone.orb1);
+  root.style.setProperty("--orb-2", themeCfg.custom ? accent2 : tone.orb2);
+  root.style.setProperty("--orb-3", themeCfg.custom ? bg2 : tone.orb3);
+  root.style.setProperty("--orb-4", themeCfg.custom ? accent : tone.orb4);
+  root.style.setProperty("--glass-blur", `${themeCfg.blur || 22}px`);
+
+  // Sync UI controls inside theme popover
+  document.querySelectorAll(".mode-opt").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === themeCfg.mode);
+  });
+  document.querySelectorAll(".palette-card").forEach((card) => {
+    card.classList.toggle("active", !themeCfg.custom && card.dataset.pal === themeCfg.paletteId);
+  });
+  const pickAccent = document.getElementById("pickAccent");
+  const pickBg1 = document.getElementById("pickBg1");
+  const pickBg2 = document.getElementById("pickBg2");
+  const pickBlur = document.getElementById("pickBlur");
+  if (pickAccent) pickAccent.value = accent;
+  if (pickBg1) pickBg1.value = bg1;
+  if (pickBg2) pickBg2.value = bg3;
+  if (pickBlur) pickBlur.value = themeCfg.blur || 22;
+  const blurLbl = document.getElementById("blurValLabel");
+  if (blurLbl) blurLbl.textContent = `${themeCfg.blur || 22}px`;
+
+  if (save) {
+    localStorage.setItem(STORAGE_THEME_CFG_KEY, JSON.stringify(themeCfg));
+  }
+}
+
+function initThemeStudio() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_THEME_CFG_KEY) || "null");
+    if (saved && typeof saved === "object") {
+      themeCfg = { ...themeCfg, ...saved };
+    }
+  } catch {}
+
+  const grid = document.getElementById("paletteGrid");
+  grid.innerHTML = THEME_PALETTES.map(
+    (p) => `
+      <button type="button" class="palette-card" data-pal="${p.id}">
+        <span class="palette-preview" style="background:linear-gradient(135deg, ${p.accent}, ${p.accent2})"></span>
+        <span>${p.name}</span>
+      </button>
+    `
+  ).join("");
+
+  applyThemeConfig(false);
+
+  const pop = document.getElementById("themePopover");
+  document.getElementById("btnOpenThemeMenu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    pop.classList.toggle("hidden");
+  });
+  document.getElementById("btnCloseTheme").addEventListener("click", () => pop.classList.add("hidden"));
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#themePickerWrap")) pop.classList.add("hidden");
+  });
+
+  document.querySelectorAll(".mode-opt").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      themeCfg.mode = btn.dataset.mode;
+      themeCfg.custom = false;
+      applyThemeConfig(true);
+    });
+  });
+
+  grid.addEventListener("click", (e) => {
+    const card = e.target.closest(".palette-card");
+    if (!card) return;
+    themeCfg.paletteId = card.dataset.pal;
+    themeCfg.custom = false;
+    applyThemeConfig(true);
+  });
+
+  const onCustomColor = () => {
+    themeCfg.custom = true;
+    themeCfg.accent = document.getElementById("pickAccent").value;
+    themeCfg.accent2 = themeCfg.accent;
+    themeCfg.bg1 = document.getElementById("pickBg1").value;
+    themeCfg.bg2 = document.getElementById("pickBg2").value;
+    applyThemeConfig(true);
+  };
+  document.getElementById("pickAccent").addEventListener("input", onCustomColor);
+  document.getElementById("pickBg1").addEventListener("input", onCustomColor);
+  document.getElementById("pickBg2").addEventListener("input", onCustomColor);
+
+  document.getElementById("pickBlur").addEventListener("input", (e) => {
+    themeCfg.blur = Number(e.target.value) || 22;
+    applyThemeConfig(true);
+  });
+
+  document.getElementById("btnResetTheme").addEventListener("click", () => {
+    themeCfg = { mode: "light", paletteId: "ocean", custom: false, accent: "#2563eb", accent2: "#0ea5e9", bg1: "#dceeff", bg2: "#f0e9ff", blur: 22 };
+    applyThemeConfig(true);
+    toast("Đã khôi phục giao diện mặc định!", "info");
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -894,13 +1076,7 @@ function applyTheme(theme) {
 // ---------------------------------------------------------------------------
 
 async function init() {
-  // Restore saved theme immediately
-  const savedTheme = localStorage.getItem(STORAGE_THEME_KEY) || "light";
-  applyTheme(savedTheme);
-  document.getElementById("btnToggleTheme").addEventListener("click", () => {
-    const cur = document.body.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    applyTheme(cur === "dark" ? "light" : "dark");
-  });
+  initThemeStudio();
 
   const [tplRes, optRes, vnRes] = await Promise.all([
     fetch("./data/templates_config.json").then((r) => r.json()),
