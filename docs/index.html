@@ -48,6 +48,11 @@
           <span class="toggle-track"><span class="toggle-thumb"></span></span>
           <span class="toggle-label">Chữ đỏ → đen</span>
         </label>
+
+        <button type="button" class="theme-btn" id="btnToggleTheme" title="Chuyển đổi giao diện kính mờ Sáng / Tối">
+          <span id="themeIcon">🌙</span>
+          <span id="themeText">Chế độ tối</span>
+        </button>
       </div>
     </header>
 
@@ -390,7 +395,7 @@
       <div class="modal-header">
         <div>
           <h3>Bổ sung mẫu hợp đồng mới</h3>
-          <p class="muted-xs">Tải file Word (.docx) có bôi đỏ các phần cần thay — hệ thống tự động quét chữ đỏ ngay trên trình duyệt!</p>
+          <p class="muted-xs">Tải file Word (.docx) có <strong>tô chữ đỏ</strong> hoặc <strong>bôi vàng</strong> các phần cần thay — web tự quét cả hai &amp; cho tạo ô nhập riêng cho từ bất kỳ (VD: ABC)!</p>
         </div>
         <button class="modal-close" data-close-modal="modalAddTemplate">&times;</button>
       </div>
@@ -404,10 +409,14 @@
             <line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
           <p><strong>Nhấn để chọn file Word (.docx)</strong> hoặc kéo thả vào đây</p>
-          <span class="muted-xs">Tự động nhận diện chữ đỏ (#FF0000) &amp; lưu ngay trên trình duyệt của bạn (không gửi dữ liệu lên server)</span>
+          <span class="muted-xs">Tự động nhận diện cả <strong>chữ đỏ</strong> &amp; <strong>chữ bôi vàng (Highlight)</strong></span>
         </div>
 
-        <div id="scanLoading" class="scan-status hidden">Đang đọc file &amp; quét các vùng chữ đỏ...</div>
+        <div class="storage-note">
+          💾 <strong>Tự động ghi nhớ:</strong> Mẫu mới sau khi lưu sẽ nằm sẵn trong danh sách trên trình duyệt máy này — những lần sau mở web <strong>không cần tải lại</strong> (nếu dùng sang máy tính khác mới cần thêm lại).
+        </div>
+
+        <div id="scanLoading" class="scan-status hidden">Đang đọc file &amp; quét các vùng chữ đỏ / bôi vàng...</div>
 
         <div id="tplConfigSection" class="hidden">
           <div class="grid-3 mt-12">
@@ -423,10 +432,10 @@
 
           <div class="mt-12">
             <div class="label-between">
-              <strong>Các vùng chữ đỏ phát hiện được (<span id="redFoundCount">0</span>)</strong>
+              <strong>Các vùng chữ đỏ / bôi vàng phát hiện được (<span id="redFoundCount">0</span>)</strong>
               <button type="button" class="link-plus" id="btnAddManualMapping">+ Thêm từ khóa thủ công</button>
             </div>
-            <p class="muted-xs">Chọn trường dữ liệu tương ứng cho từng đoạn chữ đỏ trong mẫu:</p>
+            <p class="muted-xs">Chọn trường có sẵn hoặc chọn <strong>“+ Tạo ô nhập riêng (tùy chỉnh)”</strong> để tự thay chữ bất kỳ như ABC hàng loạt:</p>
             <div id="redMappingList" class="mapping-list mt-8"></div>
           </div>
         </div>

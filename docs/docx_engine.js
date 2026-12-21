@@ -256,6 +256,30 @@ function isRedRunEl(rEl) {
   return false;
 }
 
+function isYellowHighlightRunEl(rEl) {
+  for (let child = rEl.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 1 && child.localName === "rPr" && child.namespaceURI === W_NS) {
+      const hls = child.getElementsByTagNameNS(W_NS, "highlight");
+      if (hls.length > 0) {
+        const val = (hls[0].getAttributeNS(W_NS, "val") || hls[0].getAttribute("w:val") || "").toLowerCase();
+        if (val && val !== "none") return true;
+      }
+      const shds = child.getElementsByTagNameNS(W_NS, "shd");
+      if (shds.length > 0) {
+        const fill = (shds[0].getAttributeNS(W_NS, "fill") || shds[0].getAttribute("w:fill") || "").toUpperCase();
+        if (fill === "FFFF00" || fill === "FEF08A" || fill === "FDE047" || fill === "FFEB3B") return true;
+      }
+    }
+  }
+  return false;
+}
+
+function getMarkType(rEl) {
+  if (isYellowHighlightRunEl(rEl)) return "yellow";
+  if (isRedRunEl(rEl)) return "red";
+  return null;
+}
+
 function getParagraphDirectText(pEl) {
   return getDirectRuns(pEl).map(getRunText).join("");
 }
@@ -582,7 +606,8 @@ function guessFieldForRedText(text, context = "") {
   if (ctx.includes("tại:") && ctx.includes("sinh")) return "que_quan";
   if (ctx.includes("chức") || ctx.includes("vị trí") || /nhân viên|tư vấn|kỹ thuật/i.test(t)) return "chuc_danh";
   if (t.toLowerCase().includes("phòng") || ctx.includes("phòng")) return "phong_ban";
-  return "ho_ten";
+  if (ctx.includes("ông/bà") || ctx.includes("họ và tên") || ctx.includes("bên lao động") || ctx.includes("của bà") || ctx.includes("của ông")) return "ho_ten";
+  return "__custom__";
 }
 
 async function scanRedFieldsInDocx(arrayBuffer) {
@@ -599,13 +624,15 @@ async function scanRedFieldsInDocx(arrayBuffer) {
     if (!runs.length) continue;
     const pText = runs.map(getRunText).join("").trim();
     let buf = "";
+    let bufType = null;
     const flush = () => {
       const cleaned = buf.trim();
-      if (cleaned.length >= 2) {
+      if (cleaned.length >= 1) {
         if (!found.has(cleaned)) {
           found.set(cleaned, {
             text: cleaned,
             count: 1,
+            mark_type: bufType || "red",
             context: pText.slice(0, 140),
             suggested_field: guessFieldForRedText(cleaned, pText),
           });
@@ -614,10 +641,17 @@ async function scanRedFieldsInDocx(arrayBuffer) {
         }
       }
       buf = "";
+      bufType = null;
     };
     for (const r of runs) {
-      if (isRedRunEl(r)) buf += getRunText(r);
-      else flush();
+      const mType = getMarkType(r);
+      if (mType) {
+        if (bufType && bufType !== mType) flush();
+        bufType = mType;
+        buf += getRunText(r);
+      } else {
+        flush();
+      }
     }
     flush();
   }

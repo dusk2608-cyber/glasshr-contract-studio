@@ -2,6 +2,7 @@
 
 const STORAGE_OPTIONS_KEY = "glasshr_options_v1";
 const STORAGE_CUSTOM_TPLS_KEY = "glasshr_custom_templates_v1";
+const STORAGE_THEME_KEY = "glasshr_theme_v1";
 const IDB_NAME = "GlassHR_Templates_DB";
 const IDB_STORE = "files";
 
@@ -47,6 +48,7 @@ const FIELD_CHOICES = [
   { value: "ngay_thang_nam_full", label: "Ngày ... tháng ... năm ..." },
   { value: "thoi_han_text", label: "Thời hạn (vd: 12 tháng)" },
   { value: "ngay_cham_dut", label: "Ngày chấm dứt HĐ" },
+  { value: "__custom__", label: "+ Tạo ô nhập riêng (tùy chỉnh)" },
   { value: "__ignore__", label: "— Bỏ qua (không thay) —" },
 ];
 
@@ -540,6 +542,10 @@ function writePersonToForm(p) {
   document.getElementById("fSoHdCu").value = p.so_hd_cu || "";
   document.getElementById("fNgayKyHdCu").value = p.ngay_ky_hd_cu || "";
   document.getElementById("fNgayChotLuong").value = p.ngay_chot_luong || "";
+  const cf = p.custom_fields || {};
+  document.querySelectorAll(".custom-field-input").forEach((inp) => {
+    inp.value = cf[inp.dataset.ckey] || "";
+  });
   syncPositionChips();
   syncSalaryChips();
   syncDurationChips();
@@ -753,20 +759,31 @@ function renderRedMappings(items) {
     FIELD_CHOICES.map((c) => `<option value="${c.value}" ${c.value === selectedVal ? "selected" : ""}>${c.label}</option>`).join("");
 
   list.innerHTML = items
-    .map(
-      (it, idx) => `
+    .map((it, idx) => {
+      const sel = it.suggested_field || "__custom__";
+      const isCustom = sel === "__custom__";
+      const badge =
+        it.mark_type === "yellow"
+          ? `<span class="mark-badge yellow">Bôi vàng</span>`
+          : `<span class="mark-badge red">Chữ đỏ</span>`;
+      const escText = (it.text || "").replace(/"/g, "&quot;");
+      return `
       <div class="mapping-row" data-midx="${idx}">
         <div>
-          <input type="text" class="glass-input map-find" value="${(it.text || "").replace(/"/g, "&quot;")}" style="color:#dc2626;font-weight:600;padding:6px 9px;font-size:0.81rem" />
+          <div style="margin-bottom:4px">${badge}</div>
+          <input type="text" class="glass-input map-find" value="${escText}" style="color:${it.mark_type === "yellow" ? "#ca8a04" : "#dc2626"};font-weight:600;padding:6px 9px;font-size:0.81rem" />
           ${it.context ? `<div class="red-ctx">${it.context.slice(0, 75)}</div>` : ""}
         </div>
-        <select class="glass-input glass-select map-field" style="padding:7px 9px;font-size:0.81rem">
-          ${optsHtml(it.suggested_field || "ho_ten")}
-        </select>
+        <div>
+          <select class="glass-input glass-select map-field" style="padding:7px 9px;font-size:0.81rem">
+            ${optsHtml(sel)}
+          </select>
+          <input type="text" class="glass-input custom-label-input map-custom-label ${isCustom ? "" : "hidden"}" value="${escText}" placeholder="Tên ô nhập (VD: ABC, Biển số...)" />
+        </div>
         <button type="button" class="icon-btn danger map-remove">&times;</button>
       </div>
-    `
-    )
+    `;
+    })
     .join("");
 }
 
@@ -797,7 +814,7 @@ async function handleTemplateFileSelected(file) {
     renderRedMappings(redFields);
     cfgSec.classList.remove("hidden");
     document.getElementById("btnSaveNewTemplate").disabled = false;
-    toast(`Đã quét xong! Tìm thấy ${redFields.length} vùng chữ đỏ.`, "success");
+    toast(`Đã quét xong! Tìm thấy ${redFields.length} vùng chữ đỏ / bôi vàng.`, "success");
   } catch (err) {
     toast("Không đọc được file .docx: " + err.message, "error");
   } finally {
@@ -859,10 +876,32 @@ function saveNewOption(category, value) {
 }
 
 // ---------------------------------------------------------------------------
+// Light / Dark Frosted Glass Theme Switcher
+// ---------------------------------------------------------------------------
+
+function applyTheme(theme) {
+  const isDark = theme === "dark";
+  document.body.setAttribute("data-theme", isDark ? "dark" : "light");
+  const icon = document.getElementById("themeIcon");
+  const text = document.getElementById("themeText");
+  if (icon) icon.textContent = isDark ? "☀️" : "🌙";
+  if (text) text.textContent = isDark ? "Chế độ sáng" : "Chế độ tối";
+  localStorage.setItem(STORAGE_THEME_KEY, isDark ? "dark" : "light");
+}
+
+// ---------------------------------------------------------------------------
 // Init
 // ---------------------------------------------------------------------------
 
 async function init() {
+  // Restore saved theme immediately
+  const savedTheme = localStorage.getItem(STORAGE_THEME_KEY) || "light";
+  applyTheme(savedTheme);
+  document.getElementById("btnToggleTheme").addEventListener("click", () => {
+    const cur = document.body.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  });
+
   const [tplRes, optRes, vnRes] = await Promise.all([
     fetch("./data/templates_config.json").then((r) => r.json()),
     fetch("./data/options.json").then((r) => r.json()),
@@ -1222,13 +1261,30 @@ async function init() {
     const row = document.createElement("div");
     row.className = "mapping-row";
     row.innerHTML = `
-      <input type="text" class="glass-input map-find" placeholder="Đoạn chữ cần thay trong Word..." style="color:#dc2626;font-weight:600;padding:6px 9px;font-size:0.81rem" />
-      <select class="glass-input glass-select map-field" style="padding:7px 9px;font-size:0.81rem">
-        ${FIELD_CHOICES.map((c) => `<option value="${c.value}">${c.label}</option>`).join("")}
-      </select>
+      <input type="text" class="glass-input map-find" placeholder="Đoạn chữ cần thay (VD: ABC)..." style="color:#ca8a04;font-weight:600;padding:6px 9px;font-size:0.81rem" />
+      <div>
+        <select class="glass-input glass-select map-field" style="padding:7px 9px;font-size:0.81rem">
+          ${FIELD_CHOICES.map((c) => `<option value="${c.value}" ${c.value === "__custom__" ? "selected" : ""}>${c.label}</option>`).join("")}
+        </select>
+        <input type="text" class="glass-input custom-label-input map-custom-label" placeholder="Tên ô nhập (VD: ABC, Mã số...)" />
+      </div>
       <button type="button" class="icon-btn danger map-remove">&times;</button>
     `;
     list.appendChild(row);
+  });
+
+  document.getElementById("redMappingList").addEventListener("change", (e) => {
+    const sel = e.target.closest(".map-field");
+    if (!sel) return;
+    const row = sel.closest(".mapping-row");
+    const lblInp = row.querySelector(".map-custom-label");
+    if (lblInp) {
+      const isC = sel.value === "__custom__";
+      lblInp.classList.toggle("hidden", !isC);
+      if (isC && !lblInp.value.trim()) {
+        lblInp.value = row.querySelector(".map-find").value.trim();
+      }
+    }
   });
 
   document.getElementById("redMappingList").addEventListener("click", (e) => {
@@ -1246,10 +1302,20 @@ async function init() {
     }
 
     const mappings = [];
+    const custom_fields = [];
+    let cIdx = 1;
     document.querySelectorAll("#redMappingList .mapping-row").forEach((row) => {
       const find_text = row.querySelector(".map-find").value.trim();
       const field = row.querySelector(".map-field").value;
-      if (find_text && field !== "__ignore__") mappings.push({ find_text, field });
+      if (!find_text || field === "__ignore__") return;
+      if (field === "__custom__") {
+        const lbl = (row.querySelector(".map-custom-label")?.value || "").trim() || find_text;
+        const ckey = `cf_${cIdx++}`;
+        mappings.push({ find_text, field: `custom:${ckey}` });
+        custom_fields.push({ key: ckey, label: lbl, sample: find_text });
+      } else {
+        mappings.push({ find_text, field });
+      }
     });
 
     const nextNum = Math.max(0, ...state.templates.map((t) => t.number || 0)) + 1;
@@ -1267,7 +1333,8 @@ async function init() {
       default_duration: { value: 1, unit: "years" },
       default_salary: "5.682.000",
       mappings,
-      description: "Mẫu hợp đồng bổ sung (lưu trực tiếp trên trình duyệt).",
+      custom_fields,
+      description: "Mẫu hợp đồng bổ sung (đã lưu sẵn trên trình duyệt máy này — lần sau mở web không cần tải lại).",
     };
 
     state.templates.push(newTpl);
