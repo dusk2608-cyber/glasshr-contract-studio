@@ -1,0 +1,7 @@
+# Exclude local raw templates (contain sample personal info) and local outputs
+templates/
+output/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

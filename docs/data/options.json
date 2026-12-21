@@ -1,0 +1,62 @@
+{
+  "positions": [
+    "Chăm sóc khách hàng",
+    "Kỹ thuật viên GJ",
+    "Nhân viên rửa xe",
+    "Tư vấn bán hàng"
+  ],
+  "salaries": [
+    "7.000.000",
+    "5.682.000",
+    "5.800.000",
+    "5.310.000"
+  ],
+  "departments": [
+    "Phòng CRM",
+    "Phòng Chăm sóc khách hàng",
+    "Xưởng Dịch vụ",
+    "Phòng Kinh doanh",
+    "Phòng HCNS"
+  ],
+  "durations": [
+    {
+      "label": "2 tháng",
+      "value": 2,
+      "unit": "months"
+    },
+    {
+      "label": "3 tháng",
+      "value": 3,
+      "unit": "months"
+    },
+    {
+      "label": "6 tháng",
+      "value": 6,
+      "unit": "months"
+    },
+    {
+      "label": "1 năm (12 tháng)",
+      "value": 1,
+      "unit": "years"
+    },
+    {
+      "label": "2 năm (24 tháng)",
+      "value": 2,
+      "unit": "years"
+    },
+    {
+      "label": "3 năm (36 tháng)",
+      "value": 3,
+      "unit": "years"
+    }
+  ],
+  "issue_places": [
+    "Cục CS",
+    "Cục Cảnh sát QLHC về TTXH",
+    "Bộ Công an"
+  ],
+  "termination_types": [
+    "Hợp đồng thử việc",
+    "Hợp đồng lao động"
+  ]
+}

@@ -1,0 +1,1249 @@
+/* GlassHR Contract Studio — Frontend Controller */
+
+const state = {
+  templates: [],
+  options: {
+    positions: [],
+    salaries: [],
+    departments: [],
+    durations: [],
+    issue_places: [],
+    termination_types: [],
+  },
+  vnAdmin: [],
+  outputDir: "",
+  selectedTemplateIds: ["tpl_5_hdct"],
+  multiSelect: false,
+  people: [],
+  editingIndex: -1,
+  lastBatchDir: "",
+  selectedTtProvince: null,
+  stagedScan: null,
+  quickAddCategory: null,
+};
+
+const FIELD_CHOICES = [
+  { value: "ho_ten", label: "Họ và tên" },
+  { value: "so_hd_nam", label: "Số HĐ / Năm (vd: 821/2026)" },
+  { value: "so_hd_short", label: "Số HĐ / Mã NV (vd: 821)" },
+  { value: "cccd", label: "Số CCCD" },
+  { value: "ngay_cap", label: "Ngày cấp CCCD" },
+  { value: "noi_cap", label: "Nơi cấp CCCD" },
+  { value: "ngay_sinh", label: "Ngày sinh (dd/mm/yyyy)" },
+  { value: "que_quan", label: "Quê quán" },
+  { value: "thuong_tru", label: "Địa chỉ thường trú" },
+  { value: "chuc_danh", label: "Chức danh / Chức vụ" },
+  { value: "phong_ban", label: "Phòng ban" },
+  { value: "luong", label: "Mức lương (7.000.000)" },
+  { value: "luong_comma", label: "Mức lương phẩy (7,000,000)" },
+  { value: "ngay_bat_dau", label: "Ngày bắt đầu / Ngày ký" },
+  { value: "ngay_ket_thuc", label: "Ngày kết thúc" },
+  { value: "ngay_thang_nam_full", label: "Ngày ... tháng ... năm ..." },
+  { value: "thoi_han_text", label: "Thời hạn (vd: 12 tháng)" },
+  { value: "ngay_cham_dut", label: "Ngày chấm dứt HĐ" },
+  { value: "__ignore__", label: "— Bỏ qua (không thay) —" },
+];
+
+// ---------------------------------------------------------------------------
+// Vietnamese Diacritics & Formatting Helpers
+// ---------------------------------------------------------------------------
+
+function normVN(str) {
+  return (str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .trim();
+}
+
+function stripAdminPrefix(name) {
+  return (name || "")
+    .replace(/^(Thành phố|Tỉnh|Phường|Xã|Thị trấn|Đặc khu)\s+/i, "")
+    .trim();
+}
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function todayVN() {
+  const d = new Date();
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
+function parseVNDate(str) {
+  const m = (str || "").trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) return null;
+  const day = Number(m[1]);
+  const mon = Number(m[2]);
+  const yr = Number(m[3]);
+  const dt = new Date(yr, mon - 1, day);
+  if (dt.getFullYear() !== yr || dt.getMonth() !== mon - 1 || dt.getDate() !== day) return null;
+  return dt;
+}
+
+function fmtVNDate(dt) {
+  if (!dt) return "";
+  return `${pad2(dt.getDate())}/${pad2(dt.getMonth() + 1)}/${dt.getFullYear()}`;
+}
+
+function computeEndDate(startStr, val, unit, minusOneDay) {
+  const dt = parseVNDate(startStr);
+  if (!dt || !val || val <= 0) return "";
+  const end = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+  if (unit === "years") {
+    end.setFullYear(end.getFullYear() + Number(val));
+  } else {
+    end.setMonth(end.getMonth() + Number(val));
+  }
+  if (minusOneDay) {
+    end.setDate(end.getDate() - 1);
+  }
+  return fmtVNDate(end);
+}
+
+function formatMoneyDots(str) {
+  const digits = (str || "").replace(/\D/g, "");
+  if (!digits) return "";
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+}
+
+function autoSlashDateInput(el) {
+  el.addEventListener("input", () => {
+    let raw = el.value.replace(/[^\d]/g, "").slice(0, 8);
+    let out = raw;
+    if (raw.length > 4) {
+      out = `${raw.slice(0, 2)}/${raw.slice(2, 4)}/${raw.slice(4)}`;
+    } else if (raw.length > 2) {
+      out = `${raw.slice(0, 2)}/${raw.slice(2)}`;
+    }
+    el.value = out;
+  });
+}
+
+function toast(msg, type = "info") {
+  const box = document.getElementById("toastBox");
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    setTimeout(() => el.remove(), 220);
+  }, 3200);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Có lỗi xảy ra");
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Smart Autocomplete Combobox (for 34 Provinces & 3,321 Wards)
+// ---------------------------------------------------------------------------
+
+function attachCombobox({ inputId, dropdownId, getItems, onSelect, formatItem }) {
+  const input = document.getElementById(inputId);
+  const dd = document.getElementById(dropdownId);
+  let activeIdx = -1;
+  let currentList = [];
+
+  function render(query) {
+    const q = normVN(query);
+    const items = getItems() || [];
+    let filtered;
+    if (!q) {
+      filtered = items.slice(0, 60);
+    } else {
+      const startsShort = [];
+      const startsFull = [];
+      const contains = [];
+      for (const item of items) {
+        const shortN = normVN(item.short || stripAdminPrefix(item.label));
+        const fullN = normVN(item.label);
+        if (shortN.startsWith(q)) startsShort.push(item);
+        else if (fullN.startsWith(q)) startsFull.push(item);
+        else if (fullN.includes(q) || shortN.includes(q)) contains.push(item);
+      }
+      filtered = [...startsShort, ...startsFull, ...contains].slice(0, 60);
+    }
+    currentList = filtered;
+    activeIdx = filtered.length ? 0 : -1;
+
+    if (!filtered.length) {
+      dd.innerHTML = `<div class="combo-empty">Không thấy kết quả phù hợp — bạn vẫn có thể giữ nguyên chữ đã gõ</div>`;
+    } else {
+      dd.innerHTML = filtered
+        .map((it, idx) => {
+          const rendered = formatItem ? formatItem(it) : `<span>${it.label}</span>`;
+          return `<div class="combo-item ${idx === activeIdx ? "highlighted" : ""}" data-idx="${idx}">${rendered}</div>`;
+        })
+        .join("");
+    }
+    dd.classList.remove("hidden");
+  }
+
+  function close() {
+    dd.classList.add("hidden");
+  }
+
+  function pick(idx) {
+    const it = currentList[idx];
+    if (!it) return;
+    onSelect(it);
+    close();
+  }
+
+  input.addEventListener("focus", () => render(input.value));
+  input.addEventListener("input", () => render(input.value));
+
+  input.addEventListener("keydown", (e) => {
+    if (dd.classList.contains("hidden")) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (currentList.length) {
+        activeIdx = (activeIdx + 1) % currentList.length;
+        updateHighlight();
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (currentList.length) {
+        activeIdx = (activeIdx - 1 + currentList.length) % currentList.length;
+        updateHighlight();
+      }
+    } else if (e.key === "Enter" && activeIdx >= 0 && currentList.length) {
+      e.preventDefault();
+      pick(activeIdx);
+    } else if (e.key === "Escape") {
+      close();
+    }
+  });
+
+  function updateHighlight() {
+    const rows = dd.querySelectorAll(".combo-item");
+    rows.forEach((r, i) => {
+      r.classList.toggle("highlighted", i === activeIdx);
+      if (i === activeIdx) r.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  dd.addEventListener("mousedown", (e) => {
+    const row = e.target.closest(".combo-item");
+    if (row) {
+      e.preventDefault();
+      pick(Number(row.dataset.idx));
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(`#${inputId}`) && !e.target.closest(`#${dropdownId}`)) {
+      close();
+    }
+  });
+}
+
+function updateComposedAddress() {
+  const detail = document.getElementById("fTtDetail").value.trim();
+  const ward = document.getElementById("fTtWard").value.trim();
+  const prov = document.getElementById("fTtProvince").value.trim();
+  const shortMode = document.getElementById("optShortAddress").checked;
+
+  const parts = [];
+  if (detail) parts.push(detail);
+  if (ward) parts.push(shortMode ? stripAdminPrefix(ward) : ward);
+  if (prov) parts.push(shortMode ? stripAdminPrefix(prov) : prov);
+
+  if (parts.length) {
+    document.getElementById("fThuongTru").value = parts.join(", ");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering Templates & Options
+// ---------------------------------------------------------------------------
+
+function renderTemplates() {
+  const list = document.getElementById("templateList");
+  document.getElementById("tplCount").textContent = state.templates.length;
+
+  list.innerHTML = state.templates
+    .map((t) => {
+      const isActive = state.selectedTemplateIds.includes(t.id);
+      return `
+        <div class="tpl-card ${isActive ? "active" : ""}" data-id="${t.id}">
+          <div class="tpl-num">${t.number}</div>
+          <div class="tpl-info">
+            <div class="tpl-title" title="${t.name}">${t.name}</div>
+            <div class="tpl-meta">
+              <span class="tpl-cat">${t.category || "Mẫu"}</span>
+              ${!t.builtin ? `<span class="tpl-cat">Mới thêm</span>` : ""}
+            </div>
+          </div>
+          ${!t.builtin ? `<button type="button" class="tpl-del-btn" data-del-tpl="${t.id}" title="Xóa mẫu tùy chỉnh">&times;</button>` : ""}
+        </div>
+      `;
+    })
+    .join("");
+
+  updateActiveBanner();
+  updateContextualSections();
+}
+
+function updateActiveBanner() {
+  const selected = state.templates.filter((t) => state.selectedTemplateIds.includes(t.id));
+  const titleEl = document.getElementById("activeTemplateTitle");
+  const descEl = document.getElementById("activeTemplateDesc");
+  const catEl = document.getElementById("activeCategory");
+
+  if (selected.length === 1) {
+    const t = selected[0];
+    catEl.textContent = t.category || "Hợp đồng";
+    titleEl.textContent = `${t.number}. ${t.name}`;
+    descEl.textContent = t.description || "";
+  } else if (selected.length > 1) {
+    catEl.textContent = `${selected.length} mẫu`;
+    titleEl.textContent = selected.map((t) => t.short_name).join(" + ");
+    descEl.textContent = `Mỗi nhân sự trong danh sách sẽ xuất ra đồng thời ${selected.length} file Word tương ứng.`;
+  } else {
+    catEl.textContent = "Chưa chọn";
+    titleEl.textContent = "Vui lòng chọn ít nhất 1 mẫu hợp đồng";
+    descEl.textContent = "";
+  }
+  updateExportButtons();
+}
+
+function updateContextualSections() {
+  const selected = state.templates.filter((t) => state.selectedTemplateIds.includes(t.id));
+  const needsTermination = selected.some((t) => t.id === "tpl_7_qd_chamdut" || t.id === "tpl_8_bb_thoathuan");
+  document.getElementById("terminationGroup").classList.toggle("hidden", !needsTermination);
+
+  // Custom fields from user-added templates
+  const customDefs = [];
+  const seenKeys = new Set();
+  for (const t of selected) {
+    for (const cf of t.custom_fields || []) {
+      if (!seenKeys.has(cf.key)) {
+        seenKeys.add(cf.key);
+        customDefs.push(cf);
+      }
+    }
+  }
+  const cGroup = document.getElementById("customFieldsGroup");
+  const cContainer = document.getElementById("customFieldsContainer");
+  if (customDefs.length) {
+    cGroup.classList.remove("hidden");
+    cContainer.innerHTML = customDefs
+      .map(
+        (cf) => `
+      <div class="field">
+        <label>${cf.label}</label>
+        <input type="text" class="glass-input custom-field-input" data-ckey="${cf.key}" placeholder="Mẫu cũ: ${cf.sample || ""}" />
+      </div>
+    `
+      )
+      .join("");
+  } else {
+    cGroup.classList.add("hidden");
+    cContainer.innerHTML = "";
+  }
+}
+
+function applyTemplateDefaults(tpl) {
+  if (!tpl) return;
+  if (tpl.default_duration) {
+    document.getElementById("fThoiHanVal").value = tpl.default_duration.value;
+    document.getElementById("fThoiHanUnit").value = tpl.default_duration.unit;
+    // Probation (2 months) usually keeps same day; 1-year/3-year contracts subtract 1 day
+    document.getElementById("optMinusOneDay").checked = tpl.default_duration.unit === "years";
+    recalcEndDate();
+    syncDurationChips();
+  }
+  if (tpl.default_salary && state.editingIndex === -1) {
+    document.getElementById("fLuong").value = tpl.default_salary;
+    syncSalaryChips();
+  }
+}
+
+function renderOptions() {
+  // Position chips
+  const posBar = document.getElementById("positionChips");
+  const curPos = document.getElementById("fChucDanh").value.trim();
+  posBar.innerHTML = (state.options.positions || [])
+    .map(
+      (p) => `
+      <span class="chip ${curPos === p ? "selected" : ""}" data-pos="${p}">
+        ${p}
+      </span>
+    `
+    )
+    .join("");
+
+  // Salary chips
+  const salBar = document.getElementById("salaryChips");
+  const curSal = document.getElementById("fLuong").value.trim();
+  salBar.innerHTML = (state.options.salaries || [])
+    .map(
+      (s) => `
+      <span class="chip ${curSal === s ? "selected" : ""}" data-sal="${s}">
+        ${s} đ
+      </span>
+    `
+    )
+    .join("");
+
+  // Duration chips
+  const durBar = document.getElementById("durationChips");
+  const curV = Number(document.getElementById("fThoiHanVal").value);
+  const curU = document.getElementById("fThoiHanUnit").value;
+  durBar.innerHTML = (state.options.durations || [])
+    .map(
+      (d) => `
+      <span class="chip ${d.value === curV && d.unit === curU ? "selected" : ""}" data-dval="${d.value}" data-dunit="${d.unit}">
+        ${d.label}
+      </span>
+    `
+    )
+    .join("");
+
+  // Dropdowns
+  fillSelect("fPhongBan", state.options.departments || []);
+  fillSelect("fNoiCap", state.options.issue_places || []);
+  fillSelect("fLoaiHdChamDut", state.options.termination_types || ["Hợp đồng thử việc", "Hợp đồng lao động"]);
+}
+
+function fillSelect(id, items) {
+  const el = document.getElementById(id);
+  const prev = el.value;
+  el.innerHTML = items.map((x) => `<option value="${x}">${x}</option>`).join("");
+  if (prev && items.includes(prev)) el.value = prev;
+}
+
+function syncPositionChips() {
+  const val = document.getElementById("fChucDanh").value.trim();
+  document.querySelectorAll("#positionChips .chip").forEach((c) => {
+    c.classList.toggle("selected", c.dataset.pos === val);
+  });
+}
+
+function syncSalaryChips() {
+  const val = document.getElementById("fLuong").value.trim();
+  document.querySelectorAll("#salaryChips .chip").forEach((c) => {
+    c.classList.toggle("selected", c.dataset.sal === val);
+  });
+}
+
+function syncDurationChips() {
+  const v = Number(document.getElementById("fThoiHanVal").value);
+  const u = document.getElementById("fThoiHanUnit").value;
+  document.querySelectorAll("#durationChips .chip").forEach((c) => {
+    c.classList.toggle("selected", Number(c.dataset.dval) === v && c.dataset.dunit === u);
+  });
+}
+
+function recalcEndDate() {
+  const startStr = document.getElementById("fNgayBatDau").value.trim();
+  const val = Number(document.getElementById("fThoiHanVal").value);
+  const unit = document.getElementById("fThoiHanUnit").value;
+  const minusOne = document.getElementById("optMinusOneDay").checked;
+  const computed = computeEndDate(startStr, val, unit, minusOne);
+  if (computed) {
+    document.getElementById("fNgayKetThuc").value = computed;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Person Form Read / Write & Batch Queue
+// ---------------------------------------------------------------------------
+
+function readPersonFromForm() {
+  const custom_fields = {};
+  document.querySelectorAll(".custom-field-input").forEach((inp) => {
+    custom_fields[inp.dataset.ckey] = inp.value.trim();
+  });
+  return {
+    ho_ten: document.getElementById("fHoTen").value.trim(),
+    so_hd: document.getElementById("fSoHd").value.trim(),
+    ngay_sinh: document.getElementById("fNgaySinh").value.trim(),
+    cccd: document.getElementById("fCccd").value.trim(),
+    ngay_cap: document.getElementById("fNgayCap").value.trim(),
+    noi_cap: document.getElementById("fNoiCap").value.trim(),
+    que_quan: document.getElementById("fQueQuan").value.trim(),
+    tt_province: document.getElementById("fTtProvince").value.trim(),
+    tt_ward: document.getElementById("fTtWard").value.trim(),
+    tt_detail: document.getElementById("fTtDetail").value.trim(),
+    thuong_tru: document.getElementById("fThuongTru").value.trim(),
+    chuc_danh: document.getElementById("fChucDanh").value.trim(),
+    phong_ban: document.getElementById("fPhongBan").value.trim(),
+    luong: document.getElementById("fLuong").value.trim(),
+    ngay_bat_dau: document.getElementById("fNgayBatDau").value.trim(),
+    thoi_han_value: Number(document.getElementById("fThoiHanVal").value) || 1,
+    thoi_han_unit: document.getElementById("fThoiHanUnit").value,
+    ngay_ket_thuc: document.getElementById("fNgayKetThuc").value.trim(),
+    loai_hd_cham_dut: document.getElementById("fLoaiHdChamDut").value,
+    ngay_don_nghi: document.getElementById("fNgayDonNghi").value.trim(),
+    ngay_cham_dut: document.getElementById("fNgayChamDut").value.trim(),
+    so_hd_cu: document.getElementById("fSoHdCu").value.trim(),
+    ngay_ky_hd_cu: document.getElementById("fNgayKyHdCu").value.trim(),
+    ngay_chot_luong: document.getElementById("fNgayChotLuong").value.trim(),
+    custom_fields,
+  };
+}
+
+function writePersonToForm(p) {
+  document.getElementById("fHoTen").value = p.ho_ten || "";
+  document.getElementById("fSoHd").value = p.so_hd || "";
+  document.getElementById("fNgaySinh").value = p.ngay_sinh || "";
+  document.getElementById("fCccd").value = p.cccd || "";
+  document.getElementById("fNgayCap").value = p.ngay_cap || "";
+  if (p.noi_cap) document.getElementById("fNoiCap").value = p.noi_cap;
+  document.getElementById("fQueQuan").value = p.que_quan || "";
+  document.getElementById("fTtProvince").value = p.tt_province || "";
+  state.selectedTtProvince = state.vnAdmin.find((x) => x.name === p.tt_province || x.short === p.tt_province) || null;
+  document.getElementById("fTtWard").value = p.tt_ward || "";
+  document.getElementById("fTtDetail").value = p.tt_detail || "";
+  document.getElementById("fThuongTru").value = p.thuong_tru || "";
+  document.getElementById("fChucDanh").value = p.chuc_danh || "";
+  if (p.phong_ban) document.getElementById("fPhongBan").value = p.phong_ban;
+  document.getElementById("fLuong").value = p.luong || "";
+  document.getElementById("fNgayBatDau").value = p.ngay_bat_dau || todayVN();
+  document.getElementById("fThoiHanVal").value = p.thoi_han_value || 1;
+  document.getElementById("fThoiHanUnit").value = p.thoi_han_unit || "years";
+  document.getElementById("fNgayKetThuc").value = p.ngay_ket_thuc || "";
+  if (p.loai_hd_cham_dut) document.getElementById("fLoaiHdChamDut").value = p.loai_hd_cham_dut;
+  document.getElementById("fNgayDonNghi").value = p.ngay_don_nghi || "";
+  document.getElementById("fNgayChamDut").value = p.ngay_cham_dut || "";
+  document.getElementById("fSoHdCu").value = p.so_hd_cu || "";
+  document.getElementById("fNgayKyHdCu").value = p.ngay_ky_hd_cu || "";
+  document.getElementById("fNgayChotLuong").value = p.ngay_chot_luong || "";
+  syncPositionChips();
+  syncSalaryChips();
+  syncDurationChips();
+}
+
+function clearPersonalFieldsForNext() {
+  // Keep shared contract date, duration, salary, department so entering 5 people is super fast!
+  document.getElementById("fHoTen").value = "";
+  const prevSo = document.getElementById("fSoHd").value.trim();
+  if (/^\d+$/.test(prevSo)) {
+    document.getElementById("fSoHd").value = String(Number(prevSo) + 1);
+  } else {
+    document.getElementById("fSoHd").value = "";
+  }
+  document.getElementById("fNgaySinh").value = "";
+  document.getElementById("fCccd").value = "";
+  document.getElementById("fNgayCap").value = "";
+  document.getElementById("fQueQuan").value = "";
+  document.getElementById("fTtProvince").value = "";
+  document.getElementById("fTtWard").value = "";
+  document.getElementById("fTtDetail").value = "";
+  document.getElementById("fThuongTru").value = "";
+  state.selectedTtProvince = null;
+  document.getElementById("fHoTen").focus();
+}
+
+function setEditMode(idx) {
+  state.editingIndex = idx;
+  const isEdit = idx >= 0;
+  document.getElementById("editingBadge").classList.toggle("hidden", !isEdit);
+  document.getElementById("btnCancelEdit").classList.toggle("hidden", !isEdit);
+  document.getElementById("editingIndex").textContent = isEdit ? idx + 1 : "";
+  document.getElementById("btnAddLabel").textContent = isEdit ? "Cập nhật nhân sự" : "Thêm vào danh sách xuất";
+}
+
+function renderQueueTable() {
+  const tbody = document.getElementById("queueTableBody");
+  const n = state.people.length;
+  document.getElementById("queueCountBadge").textContent = n;
+  document.getElementById("queueTableCount").textContent = n;
+  updateExportButtons();
+
+  if (!n) {
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="9">Chưa có nhân sự nào trong danh sách. Điền form phía trên rồi bấm <strong>“Thêm vào danh sách xuất”</strong> (hoặc bấm <strong>“Xuất nhanh”</strong> cho 1 người).</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = state.people
+    .map(
+      (p, idx) => `
+      <tr>
+        <td><strong>${idx + 1}</strong></td>
+        <td><strong>${p.ho_ten}</strong><div class="muted-xs">${p.thuong_tru || p.que_quan || ""}</div></td>
+        <td>${p.so_hd || "—"}</td>
+        <td>${p.ngay_sinh || "—"}</td>
+        <td>${p.cccd || "—"}</td>
+        <td>${p.chuc_danh || "—"}</td>
+        <td>${p.luong ? p.luong + " đ" : "—"}</td>
+        <td>${p.ngay_bat_dau || "—"} → ${p.ngay_ket_thuc || "—"}</td>
+        <td>
+          <div class="row-actions">
+            <button type="button" class="icon-btn" data-edit="${idx}">Sửa</button>
+            <button type="button" class="icon-btn" data-dup="${idx}" title="Nhân bản dòng">Nhân bản</button>
+            <button type="button" class="icon-btn danger" data-del="${idx}">Xóa</button>
+          </div>
+        </td>
+      </tr>
+    `
+    )
+    .join("");
+}
+
+function updateExportButtons() {
+  const nPeople = state.people.length;
+  const nTpl = state.selectedTemplateIds.length;
+  const totalFiles = nPeople * nTpl;
+  const btn = document.getElementById("btnExportAll");
+  const lbl = document.getElementById("btnExportAllLabel");
+  btn.disabled = totalFiles === 0;
+  lbl.textContent = totalFiles > 0 ? `Xuất ${totalFiles} file Word (${nPeople} người)` : "Xuất file Word";
+}
+
+// ---------------------------------------------------------------------------
+// Export Flow
+// ---------------------------------------------------------------------------
+
+async function runExport(peopleList) {
+  if (!state.selectedTemplateIds.length) {
+    toast("Vui lòng chọn ít nhất 1 mẫu hợp đồng bên trái!", "error");
+    return;
+  }
+  if (!peopleList.length) {
+    toast("Vui lòng nhập ít nhất 1 nhân sự!", "error");
+    return;
+  }
+
+  const payload = {
+    template_ids: state.selectedTemplateIds,
+    people: peopleList,
+    highlight_changes: document.getElementById("optHighlight").checked,
+    clear_red_text: document.getElementById("optClearRed").checked,
+  };
+
+  try {
+    toast(`Đang tạo ${peopleList.length * state.selectedTemplateIds.length} file Word...`, "info");
+    const res = await api("/api/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+
+    state.lastBatchDir = res.batch_dir;
+    document.getElementById("exportFolderPath").textContent = res.batch_dir;
+    document.getElementById("btnDownloadZip").href = res.zip_url;
+    document.getElementById("exportSummaryText").textContent =
+      `Đã tạo xong ${res.files.length} file Word. ` +
+      (payload.highlight_changes ? "Các thông tin mới thay thế đã được tự động bôi vàng để bạn soát nhanh." : "");
+
+    document.getElementById("exportFileList").innerHTML = res.files
+      .map(
+        (f) => `
+        <div class="export-item">
+          <div>
+            <div class="export-item-title">${f.filename}<span class="hl-pill">${f.replaced_count} vị trí đã sửa</span></div>
+            <div class="export-item-sub">${f.template_name} • ${f.person_name}</div>
+          </div>
+          <a class="btn btn-glass btn-xs" href="${f.download_url}" download>Tải .docx</a>
+        </div>
+      `
+      )
+      .join("");
+
+    document.getElementById("modalExportResult").classList.remove("hidden");
+    toast(`Đã xuất thành công ${res.files.length} file Word!`, "success");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Add Custom Template Modal (Scan RED text)
+// ---------------------------------------------------------------------------
+
+function renderRedMappings(items) {
+  const list = document.getElementById("redMappingList");
+  document.getElementById("redFoundCount").textContent = items.length;
+  const optsHtml = (selectedVal) =>
+    FIELD_CHOICES.map(
+      (c) => `<option value="${c.value}" ${c.value === selectedVal ? "selected" : ""}>${c.label}</option>`
+    ).join("");
+
+  list.innerHTML = items
+    .map(
+      (it, idx) => `
+      <div class="mapping-row" data-midx="${idx}">
+        <div>
+          <input type="text" class="glass-input map-find" value="${(it.text || "").replace(/"/g, "&quot;")}" style="color:#dc2626;font-weight:600;padding:6px 9px;font-size:0.81rem" />
+          ${it.context ? `<div class="red-ctx">${it.context.slice(0, 75)}</div>` : ""}
+        </div>
+        <select class="glass-input glass-select map-field" style="padding:7px 9px;font-size:0.81rem">
+          ${optsHtml(it.suggested_field || "ho_ten")}
+        </select>
+        <button type="button" class="icon-btn danger map-remove">&times;</button>
+      </div>
+    `
+    )
+    .join("");
+}
+
+async function handleTemplateFileSelected(file) {
+  if (!file) return;
+  const loading = document.getElementById("scanLoading");
+  const cfgSec = document.getElementById("tplConfigSection");
+  loading.classList.remove("hidden");
+  cfgSec.classList.add("hidden");
+  document.getElementById("btnSaveNewTemplate").disabled = true;
+
+  try {
+    const b64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+    const res = await api("/api/templates/scan", {
+      method: "POST",
+      body: JSON.stringify({ filename: file.name, content_b64: b64 }),
+    });
+
+    state.stagedScan = res;
+    document.getElementById("newTplName").value = res.suggested_name || "";
+    renderRedMappings(res.red_fields || []);
+    cfgSec.classList.remove("hidden");
+    document.getElementById("btnSaveNewTemplate").disabled = false;
+    toast(`Đã quét xong! Tìm thấy ${(res.red_fields || []).length} vùng chữ đỏ.`, "success");
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    loading.classList.add("hidden");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Quick Add Preset Modal
+// ---------------------------------------------------------------------------
+
+const QUICK_ADD_META = {
+  positions: { title: "Thêm chức danh mới", label: "Tên chức danh / chức vụ", placeholder: "VD: Cố vấn dịch vụ" },
+  salaries: { title: "Thêm mức lương mới", label: "Mức lương (VNĐ)", placeholder: "VD: 6.500.000" },
+  departments: { title: "Thêm phòng ban mới", label: "Tên phòng / ban", placeholder: "VD: Phòng Kế toán" },
+  issue_places: { title: "Thêm nơi cấp CCCD mới", label: "Cơ quan cấp", placeholder: "VD: Cục Cảnh sát QLHC về TTXH" },
+};
+
+function openQuickAdd(category) {
+  state.quickAddCategory = category;
+  const meta = QUICK_ADD_META[category];
+  if (!meta) return;
+  document.getElementById("quickAddTitle").textContent = meta.title;
+  document.getElementById("quickAddLabel").textContent = meta.label;
+  const inp = document.getElementById("quickAddInput");
+  inp.value = "";
+  inp.placeholder = meta.placeholder;
+  document.getElementById("modalQuickAdd").classList.remove("hidden");
+  setTimeout(() => inp.focus(), 50);
+}
+
+async function saveNewOption(category, value) {
+  let cleanVal = value;
+  if (category === "salaries" && typeof value === "string") {
+    cleanVal = formatMoneyDots(value) || value.trim();
+  }
+  const res = await api("/api/options/add", {
+    method: "POST",
+    body: JSON.stringify({ category, value: cleanVal }),
+  });
+  state.options = res.options;
+  renderOptions();
+  return cleanVal;
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap & Event Binding
+// ---------------------------------------------------------------------------
+
+async function init() {
+  const data = await api("/api/bootstrap");
+  state.templates = data.templates || [];
+  state.options = data.options || {};
+  state.vnAdmin = data.vn_admin || [];
+  state.outputDir = data.output_dir || "";
+
+  // Default to Template 5 (HĐCT - 1 year) or first template
+  const defTpl = state.templates.find((t) => t.id === "tpl_5_hdct") || state.templates[0];
+  if (defTpl) state.selectedTemplateIds = [defTpl.id];
+
+  renderTemplates();
+  renderOptions();
+
+  // Default dates & values
+  document.getElementById("fNgayBatDau").value = todayVN();
+  document.getElementById("fChucDanh").value = state.options.positions[0] || "";
+  document.getElementById("fLuong").value = defTpl?.default_salary || "5.682.000";
+  applyTemplateDefaults(defTpl);
+  syncPositionChips();
+  syncSalaryChips();
+  recalcEndDate();
+
+  // Date inputs auto-slash
+  document.querySelectorAll(".date-input").forEach(autoSlashDateInput);
+
+  // Recalculate end date when start date, duration or -1 day changes
+  ["fNgayBatDau", "fThoiHanVal", "fThoiHanUnit", "optMinusOneDay"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", () => {
+      recalcEndDate();
+      syncDurationChips();
+    });
+    document.getElementById(id).addEventListener("change", () => {
+      recalcEndDate();
+      syncDurationChips();
+    });
+  });
+
+  // Auto-format salary on blur
+  document.getElementById("fLuong").addEventListener("input", syncSalaryChips);
+  document.getElementById("fLuong").addEventListener("blur", (e) => {
+    const fmt = formatMoneyDots(e.target.value);
+    if (fmt) e.target.value = fmt;
+    syncSalaryChips();
+  });
+  document.getElementById("fChucDanh").addEventListener("input", syncPositionChips);
+
+  // Combobox 1: Quê quán (34 merged provinces)
+  attachCombobox({
+    inputId: "fQueQuan",
+    dropdownId: "ddQueQuan",
+    getItems: () =>
+      state.vnAdmin.map((p) => ({
+        label: p.short,
+        fullName: p.name,
+        short: p.short,
+        wardCount: (p.wards || []).length,
+      })),
+    formatItem: (it) => `<span><strong>${it.short}</strong> <span class="combo-sub">(${it.fullName})</span></span><span class="combo-sub">${it.wardCount} xã/phường</span>`,
+    onSelect: (it) => {
+      document.getElementById("fQueQuan").value = it.short;
+    },
+  });
+
+  // Combobox 2: Thường trú — Tỉnh/TP (34 merged provinces)
+  attachCombobox({
+    inputId: "fTtProvince",
+    dropdownId: "ddTtProvince",
+    getItems: () =>
+      state.vnAdmin.map((p) => ({
+        label: p.name,
+        short: p.short,
+        raw: p,
+      })),
+    formatItem: (it) => `<span><strong>${it.label}</strong></span><span class="combo-sub">${(it.raw.wards || []).length} xã/phường mới</span>`,
+    onSelect: (it) => {
+      state.selectedTtProvince = it.raw;
+      document.getElementById("fTtProvince").value = it.label;
+      document.getElementById("fTtWard").value = "";
+      updateComposedAddress();
+      document.getElementById("fTtWard").focus();
+    },
+  });
+
+  // Combobox 3: Thường trú — Phường/Xã mới (3,321 wards)
+  attachCombobox({
+    inputId: "fTtWard",
+    dropdownId: "ddTtWard",
+    getItems: () => {
+      if (state.selectedTtProvince) {
+        return (state.selectedTtProvince.wards || []).map((w) => ({
+          label: w,
+          short: stripAdminPrefix(w),
+          province: state.selectedTtProvince,
+        }));
+      }
+      // If user hasn't picked a province yet, search across all 3,321 wards!
+      const all = [];
+      for (const p of state.vnAdmin) {
+        for (const w of p.wards || []) {
+          all.push({ label: w, short: stripAdminPrefix(w), province: p });
+        }
+      }
+      return all;
+    },
+    formatItem: (it) =>
+      `<span><strong>${it.label}</strong></span><span class="combo-sub">${it.province.short}</span>`,
+    onSelect: (it) => {
+      document.getElementById("fTtWard").value = it.label;
+      if (!state.selectedTtProvince && it.province) {
+        state.selectedTtProvince = it.province;
+        document.getElementById("fTtProvince").value = it.province.name;
+      }
+      updateComposedAddress();
+    },
+  });
+
+  document.getElementById("fTtDetail").addEventListener("input", updateComposedAddress);
+  document.getElementById("optShortAddress").addEventListener("change", updateComposedAddress);
+
+  // Template list clicks
+  document.getElementById("templateList").addEventListener("click", async (e) => {
+    const delBtn = e.target.closest("[data-del-tpl]");
+    if (delBtn) {
+      e.stopPropagation();
+      const tid = delBtn.dataset.delTpl;
+      if (!confirm("Bạn có chắc muốn xóa mẫu hợp đồng tùy chỉnh này?")) return;
+      try {
+        const res = await api("/api/templates/delete", {
+          method: "POST",
+          body: JSON.stringify({ id: tid }),
+        });
+        state.templates = res.templates;
+        state.selectedTemplateIds = state.selectedTemplateIds.filter((id) => id !== tid);
+        if (!state.selectedTemplateIds.length && state.templates.length) {
+          state.selectedTemplateIds = [state.templates[0].id];
+        }
+        renderTemplates();
+        toast("Đã xóa mẫu hợp đồng", "success");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+      return;
+    }
+
+    const card = e.target.closest(".tpl-card");
+    if (!card) return;
+    const tid = card.dataset.id;
+    const tpl = state.templates.find((t) => t.id === tid);
+
+    if (state.multiSelect) {
+      if (state.selectedTemplateIds.includes(tid)) {
+        if (state.selectedTemplateIds.length > 1) {
+          state.selectedTemplateIds = state.selectedTemplateIds.filter((id) => id !== tid);
+        }
+      } else {
+        state.selectedTemplateIds.push(tid);
+      }
+    } else {
+      state.selectedTemplateIds = [tid];
+      applyTemplateDefaults(tpl);
+    }
+    renderTemplates();
+  });
+
+  document.getElementById("multiSelectMode").addEventListener("change", (e) => {
+    state.multiSelect = e.target.checked;
+    if (!state.multiSelect && state.selectedTemplateIds.length > 1) {
+      state.selectedTemplateIds = [state.selectedTemplateIds[0]];
+    }
+    renderTemplates();
+  });
+
+  // Chip clicks (Position, Salary, Duration)
+  document.getElementById("positionChips").addEventListener("click", (e) => {
+    const chip = e.target.closest(".chip");
+    if (!chip) return;
+    document.getElementById("fChucDanh").value = chip.dataset.pos;
+    syncPositionChips();
+  });
+
+  document.getElementById("salaryChips").addEventListener("click", (e) => {
+    const chip = e.target.closest(".chip");
+    if (!chip) return;
+    document.getElementById("fLuong").value = chip.dataset.sal;
+    syncSalaryChips();
+  });
+
+  document.getElementById("durationChips").addEventListener("click", (e) => {
+    const chip = e.target.closest(".chip");
+    if (!chip) return;
+    const v = Number(chip.dataset.dval);
+    const u = chip.dataset.dunit;
+    document.getElementById("fThoiHanVal").value = v;
+    document.getElementById("fThoiHanUnit").value = u;
+    document.getElementById("optMinusOneDay").checked = u === "years";
+    recalcEndDate();
+    syncDurationChips();
+  });
+
+  // Quick-add "+" buttons
+  document.querySelectorAll("[data-add-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => openQuickAdd(btn.dataset.addCat));
+  });
+
+  document.querySelectorAll("[data-save-current]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cat = btn.dataset.saveCurrent;
+      const src = document.getElementById(btn.dataset.source);
+      const val = src.value.trim();
+      if (!val) {
+        openQuickAdd(cat);
+        return;
+      }
+      try {
+        const saved = await saveNewOption(cat, val);
+        src.value = saved;
+        syncPositionChips();
+        syncSalaryChips();
+        toast(`Đã lưu "${saved}" vào danh sách chọn nhanh!`, "success");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  });
+
+  document.getElementById("btnSaveDuration").addEventListener("click", async () => {
+    const v = Number(document.getElementById("fThoiHanVal").value);
+    const u = document.getElementById("fThoiHanUnit").value;
+    if (!v || v < 1) return;
+    const label = u === "years" ? `${v} năm (${v * 12} tháng)` : `${v} tháng`;
+    try {
+      await saveNewOption("durations", { label, value: v, unit: u });
+      syncDurationChips();
+      toast(`Đã lưu mốc thời hạn "${label}"!`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  document.getElementById("btnQuickAddConfirm").addEventListener("click", async () => {
+    const val = document.getElementById("quickAddInput").value.trim();
+    if (!val) return;
+    try {
+      const saved = await saveNewOption(state.quickAddCategory, val);
+      if (state.quickAddCategory === "positions") document.getElementById("fChucDanh").value = saved;
+      if (state.quickAddCategory === "salaries") document.getElementById("fLuong").value = saved;
+      if (state.quickAddCategory === "departments") document.getElementById("fPhongBan").value = saved;
+      if (state.quickAddCategory === "issue_places") document.getElementById("fNoiCap").value = saved;
+      syncPositionChips();
+      syncSalaryChips();
+      document.getElementById("modalQuickAdd").classList.add("hidden");
+      toast(`Đã thêm "${saved}"!`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  // Form Submit -> Add / Update Person in Queue
+  document.getElementById("personForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const person = readPersonFromForm();
+    if (!person.ho_ten) {
+      toast("Vui lòng nhập Họ và tên!", "error");
+      document.getElementById("fHoTen").focus();
+      return;
+    }
+
+    if (state.editingIndex >= 0) {
+      state.people[state.editingIndex] = person;
+      toast(`Đã cập nhật thông tin: ${person.ho_ten}`, "success");
+      setEditMode(-1);
+    } else {
+      state.people.push(person);
+      toast(`Đã thêm "${person.ho_ten}" vào danh sách (${state.people.length} người)`, "success");
+    }
+    renderQueueTable();
+    clearPersonalFieldsForNext();
+  });
+
+  document.getElementById("btnCancelEdit").addEventListener("click", () => {
+    setEditMode(-1);
+    clearPersonalFieldsForNext();
+  });
+
+  document.getElementById("btnResetForm").addEventListener("click", () => {
+    setEditMode(-1);
+    clearPersonalFieldsForNext();
+  });
+
+  document.getElementById("btnFillDemo").addEventListener("click", () => {
+    const demo = {
+      ho_ten: "Trần Minh Quân",
+      so_hd: "825",
+      ngay_sinh: "26/08/2004",
+      cccd: "001204018293",
+      ngay_cap: "15/05/2023",
+      noi_cap: "Cục CS",
+      que_quan: "Lào Cai",
+      tt_province: "Thành phố Hà Nội",
+      tt_ward: "Phường Yên Nghĩa",
+      tt_detail: "Tổ 5",
+      thuong_tru: "Tổ 5, Phường Yên Nghĩa, Thành phố Hà Nội",
+      chuc_danh: "Kỹ thuật viên GJ",
+      phong_ban: "Xưởng Dịch vụ",
+      luong: "5.800.000",
+      ngay_bat_dau: todayVN(),
+      thoi_han_value: Number(document.getElementById("fThoiHanVal").value) || 1,
+      thoi_han_unit: document.getElementById("fThoiHanUnit").value || "years",
+    };
+    demo.ngay_ket_thuc = computeEndDate(
+      demo.ngay_bat_dau,
+      demo.thoi_han_value,
+      demo.thoi_han_unit,
+      document.getElementById("optMinusOneDay").checked
+    );
+    writePersonToForm(demo);
+    toast("Đã điền dữ liệu mẫu!", "info");
+  });
+
+  // Queue Table Actions
+  document.getElementById("queueTableBody").addEventListener("click", (e) => {
+    const editBtn = e.target.closest("[data-edit]");
+    const dupBtn = e.target.closest("[data-dup]");
+    const delBtn = e.target.closest("[data-del]");
+    if (editBtn) {
+      const idx = Number(editBtn.dataset.edit);
+      writePersonToForm(state.people[idx]);
+      setEditMode(idx);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else if (dupBtn) {
+      const idx = Number(dupBtn.dataset.dup);
+      const copy = JSON.parse(JSON.stringify(state.people[idx]));
+      copy.ho_ten = copy.ho_ten + " (Bản sao)";
+      state.people.push(copy);
+      renderQueueTable();
+    } else if (delBtn) {
+      const idx = Number(delBtn.dataset.del);
+      state.people.splice(idx, 1);
+      if (state.editingIndex === idx) setEditMode(-1);
+      renderQueueTable();
+    }
+  });
+
+  document.getElementById("btnClearQueue").addEventListener("click", () => {
+    if (!state.people.length) return;
+    if (!confirm(`Xóa toàn bộ ${state.people.length} người trong danh sách chờ xuất?`)) return;
+    state.people = [];
+    setEditMode(-1);
+    renderQueueTable();
+  });
+
+  // Export Buttons
+  document.getElementById("btnExportCurrent").addEventListener("click", () => {
+    const person = readPersonFromForm();
+    if (!person.ho_ten) {
+      toast("Vui lòng nhập Họ và tên trước khi xuất!", "error");
+      document.getElementById("fHoTen").focus();
+      return;
+    }
+    runExport([person]);
+  });
+
+  document.getElementById("btnExportAll").addEventListener("click", () => {
+    runExport(state.people);
+  });
+
+  // Open Output Folder
+  document.getElementById("btnOpenOutput").addEventListener("click", () => {
+    api("/api/open-folder", {
+      method: "POST",
+      body: JSON.stringify({ folder: state.lastBatchDir || state.outputDir }),
+    }).catch((err) => toast(err.message, "error"));
+  });
+
+  document.getElementById("btnOpenBatchFolder").addEventListener("click", () => {
+    api("/api/open-folder", {
+      method: "POST",
+      body: JSON.stringify({ folder: state.lastBatchDir || state.outputDir }),
+    }).catch((err) => toast(err.message, "error"));
+  });
+
+  // Add Template Modal
+  const dropZone = document.getElementById("tplDropZone");
+  const fileInp = document.getElementById("tplFileInput");
+  document.getElementById("btnOpenAddTemplate").addEventListener("click", () => {
+    state.stagedScan = null;
+    fileInp.value = "";
+    document.getElementById("tplConfigSection").classList.add("hidden");
+    document.getElementById("btnSaveNewTemplate").disabled = true;
+    document.getElementById("modalAddTemplate").classList.remove("hidden");
+  });
+
+  dropZone.addEventListener("click", () => fileInp.click());
+  fileInp.addEventListener("change", () => handleTemplateFileSelected(fileInp.files[0]));
+  dropZone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropZone.classList.add("dragover");
+  });
+  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+  dropZone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropZone.classList.remove("dragover");
+    handleTemplateFileSelected(e.dataTransfer.files[0]);
+  });
+
+  document.getElementById("btnAddManualMapping").addEventListener("click", () => {
+    const list = document.getElementById("redMappingList");
+    const row = document.createElement("div");
+    row.className = "mapping-row";
+    row.innerHTML = `
+      <input type="text" class="glass-input map-find" placeholder="Đoạn chữ cần thay trong Word..." style="color:#dc2626;font-weight:600;padding:6px 9px;font-size:0.81rem" />
+      <select class="glass-input glass-select map-field" style="padding:7px 9px;font-size:0.81rem">
+        ${FIELD_CHOICES.map((c) => `<option value="${c.value}">${c.label}</option>`).join("")}
+      </select>
+      <button type="button" class="icon-btn danger map-remove">&times;</button>
+    `;
+    list.appendChild(row);
+  });
+
+  document.getElementById("redMappingList").addEventListener("click", (e) => {
+    const rm = e.target.closest(".map-remove");
+    if (rm) rm.closest(".mapping-row").remove();
+  });
+
+  document.getElementById("btnSaveNewTemplate").addEventListener("click", async () => {
+    if (!state.stagedScan) return;
+    const name = document.getElementById("newTplName").value.trim();
+    const category = document.getElementById("newTplCategory").value.trim() || "Tùy chỉnh";
+    if (!name) {
+      toast("Vui lòng nhập tên mẫu hợp đồng!", "error");
+      return;
+    }
+    const mappings = [];
+    document.querySelectorAll("#redMappingList .mapping-row").forEach((row) => {
+      const find_text = row.querySelector(".map-find").value.trim();
+      const field = row.querySelector(".map-field").value;
+      if (find_text && field !== "__ignore__") {
+        mappings.push({ find_text, field });
+      }
+    });
+
+    try {
+      const res = await api("/api/templates/save", {
+        method: "POST",
+        body: JSON.stringify({
+          staged_file: state.stagedScan.staged_file,
+          name,
+          short_name: name.slice(0, 22),
+          category,
+          mappings,
+        }),
+      });
+      state.templates = res.templates;
+      state.selectedTemplateIds = [res.template.id];
+      renderTemplates();
+      document.getElementById("modalAddTemplate").classList.add("hidden");
+      toast(`Đã thêm mẫu "${name}" thành công!`, "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  // Modal Close Buttons
+  document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById(btn.dataset.closeModal).classList.add("hidden");
+    });
+  });
+
+  document.querySelectorAll(".modal-backdrop").forEach((bg) => {
+    bg.addEventListener("click", (e) => {
+      if (e.target === bg) bg.classList.add("hidden");
+    });
+  });
+}
+
+init().catch((err) => {
+  console.error(err);
+  toast("Không thể tải dữ liệu khởi động: " + err.message, "error");
+});
