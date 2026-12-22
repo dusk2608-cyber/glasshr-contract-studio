@@ -89,6 +89,8 @@ const state = {
   quickAddCategory: null,
   lastExportFiles: [],
   lastZipUrl: null,
+  entryMode: "form",
+  quickRows: [],
 };
 
 const FIELD_CHOICES = [
@@ -461,6 +463,9 @@ function updateContextualSections() {
     cGroup.classList.add("hidden");
     cContainer.innerHTML = "";
   }
+  if (typeof renderQuickEntry === "function" && state.quickRows.length) {
+    renderQuickEntry();
+  }
 }
 
 function applyTemplateDefaults(tpl) {
@@ -475,6 +480,9 @@ function applyTemplateDefaults(tpl) {
   if (tpl.default_salary && state.editingIndex === -1) {
     document.getElementById("fLuong").value = tpl.default_salary;
     syncSalaryChips();
+  }
+  if (typeof syncQuickEmptyRowDefaults === "function") {
+    syncQuickEmptyRowDefaults(tpl);
   }
 }
 
@@ -1300,6 +1308,14 @@ async function init() {
     if (state.quickAddCategory === "salaries") document.getElementById("fLuong").value = saved;
     if (state.quickAddCategory === "departments") document.getElementById("fPhongBan").value = saved;
     if (state.quickAddCategory === "issue_places") document.getElementById("fNoiCap").value = saved;
+    if (state.qePendingAddTarget) {
+      const { rowIdx, colKey } = state.qePendingAddTarget;
+      if (state.quickRows[rowIdx] && colKey) {
+        state.quickRows[rowIdx][colKey] = saved;
+        syncQuickRowDomFields(rowIdx, [colKey]);
+      }
+      state.qePendingAddTarget = null;
+    }
     syncPositionChips();
     syncSalaryChips();
     document.getElementById("modalQuickAdd").classList.add("hidden");
@@ -1527,6 +1543,993 @@ async function init() {
   });
   document.querySelectorAll(".modal-backdrop").forEach((bg) => {
     bg.addEventListener("click", (e) => { if (e.target === bg) bg.classList.add("hidden"); });
+  });
+
+  // Init Quick Spreadsheet Entry (Excel-style)
+  initQuickEntry();
+}
+
+// ---------------------------------------------------------------------------
+// Quick Spreadsheet Entry (Nhập nhanh nhiều người — Dạng bảng Excel)
+// ---------------------------------------------------------------------------
+
+const qeDdState = {
+  open: false,
+  rowIdx: -1,
+  colKey: null,
+  pickerType: null,
+  anchorEl: null,
+  items: [],
+  activeIdx: 0,
+};
+
+function createBlankQuickRow(tpl) {
+  const activeTpl = tpl || state.templates.find((t) => state.selectedTemplateIds.includes(t.id));
+  const durVal = activeTpl?.default_duration?.value || Number(document.getElementById("fThoiHanVal")?.value) || 1;
+  const durUnit = activeTpl?.default_duration?.unit || document.getElementById("fThoiHanUnit")?.value || "years";
+  const start = todayVN();
+  const minusOne = document.getElementById("qeOptMinusOne")
+    ? document.getElementById("qeOptMinusOne").checked
+    : durUnit === "years";
+  return {
+    ho_ten: "",
+    so_hd: "",
+    ngay_sinh: "",
+    cccd: "",
+    ngay_cap: "",
+    noi_cap: (state.options.issue_places || [])[0] || "Cục CS",
+    que_quan: "",
+    tt_province: "",
+    tt_ward: "",
+    tt_detail: "",
+    thuong_tru: "",
+    chuc_danh: (state.options.positions || [])[0] || "",
+    phong_ban: (state.options.departments || [])[0] || "",
+    luong: activeTpl?.default_salary || (state.options.salaries || [])[0] || "5.682.000",
+    ngay_bat_dau: start,
+    thoi_han_value: durVal,
+    thoi_han_unit: durUnit,
+    ngay_ket_thuc: computeEndDate(start, durVal, durUnit, minusOne),
+    loai_hd_cham_dut: (state.options.termination_types || [])[0] || "Hợp đồng thử việc",
+    ngay_don_nghi: "",
+    ngay_cham_dut: "",
+    so_hd_cu: "",
+    ngay_ky_hd_cu: "",
+    ngay_chot_luong: "",
+    custom_fields: {},
+  };
+}
+
+function syncQuickEmptyRowDefaults(tpl) {
+  if (!tpl || !state.quickRows.length) return;
+  const minusOne = tpl.default_duration ? tpl.default_duration.unit === "years" : true;
+  const optM = document.getElementById("qeOptMinusOne");
+  if (optM && tpl.default_duration) optM.checked = minusOne;
+
+  let changed = false;
+  for (const row of state.quickRows) {
+    if (!row.ho_ten.trim()) {
+      if (tpl.default_duration) {
+        row.thoi_han_value = tpl.default_duration.value;
+        row.thoi_han_unit = tpl.default_duration.unit;
+        row.ngay_ket_thuc = computeEndDate(row.ngay_bat_dau, row.thoi_han_value, row.thoi_han_unit, minusOne);
+      }
+      if (tpl.default_salary) {
+        row.luong = tpl.default_salary;
+      }
+      changed = true;
+    }
+  }
+  if (changed && state.entryMode === "quick") renderQuickEntry();
+}
+
+function getQuickColumns() {
+  const selected = state.templates.filter((t) => state.selectedTemplateIds.includes(t.id));
+  const needsTerm = selected.some((t) => t.id === "tpl_7_qd_chamdut" || t.id === "tpl_8_bb_thoathuan");
+
+  const cols = [
+    { key: "ho_ten", label: "Họ và tên *", sub: "Bắt buộc", width: 185, sticky: 1, placeholder: "Nguyễn Văn A" },
+    { key: "so_hd", label: "Số HĐ / Mã NV", sub: "Tự tăng khi kéo", width: 112, placeholder: "821" },
+    { key: "ngay_sinh", label: "Ngày sinh", sub: "dd/mm/yyyy", width: 108, isDate: true, placeholder: "26/08/2004" },
+    { key: "cccd", label: "Số CCCD", sub: "12 số", width: 128, placeholder: "033199009817" },
+    { key: "ngay_cap", label: "Ngày cấp", sub: "dd/mm/yyyy", width: 108, isDate: true, placeholder: "20/06/2023" },
+    { key: "noi_cap", label: "Nơi cấp", sub: "Chọn / gõ", width: 165, picker: "issue_places", placeholder: "Cục CS" },
+    { key: "que_quan", label: "Quê quán", sub: "34 Tỉnh/TP mới", width: 136, picker: "vn_province_short", placeholder: "Gõ chữ đầu..." },
+    { key: "tt_province", label: "Thường trú (Tỉnh)", sub: "34 Tỉnh/TP mới", width: 165, picker: "vn_province_full", placeholder: "Chọn Tỉnh/TP" },
+    { key: "tt_ward", label: "Phường / Xã (mới)", sub: "3.321 Xã/Phường", width: 165, picker: "vn_ward", placeholder: "Chọn Xã/Phường" },
+    { key: "tt_detail", label: "Thôn / Tổ / Số nhà", sub: "Tự ghép địa chỉ", width: 140, placeholder: "Tổ 2..." },
+    { key: "thuong_tru", label: "Địa chỉ xuất Word", sub: "Tự ghép / sửa tay", width: 285, placeholder: "Tự ghép hoặc gõ..." },
+    { key: "chuc_danh", label: "Chức danh", sub: "Chọn / gõ + lưu", width: 165, picker: "positions", placeholder: "Chọn chức vụ..." },
+    { key: "phong_ban", label: "Phòng / Ban", sub: "Chọn / gõ + lưu", width: 155, picker: "departments", placeholder: "Chọn phòng ban..." },
+    { key: "luong", label: "Mức lương", sub: "VNĐ/tháng", width: 125, picker: "salaries", isMoney: true, placeholder: "5.682.000" },
+    { key: "ngay_bat_dau", label: "Ngày bắt đầu", sub: "dd/mm/yyyy", width: 110, isDate: true, placeholder: "01/11/2026" },
+    { key: "thoi_han", label: "Thời hạn", sub: "Tự tính kết thúc", width: 148, isDuration: true },
+    { key: "ngay_ket_thuc", label: "Ngày kết thúc", sub: "Tự tính / sửa tay", width: 112, isDate: true, placeholder: "31/10/2027" },
+  ];
+
+  if (needsTerm) {
+    cols.push(
+      { key: "loai_hd_cham_dut", label: "Loại HĐ chấm dứt", sub: "Mẫu 7 & 8", width: 155, picker: "termination_types" },
+      { key: "ngay_don_nghi", label: "Ngày đơn nghỉ", sub: "dd/mm/yyyy", width: 110, isDate: true, placeholder: "01/12/2026" },
+      { key: "ngay_cham_dut", label: "Chấm dứt từ ngày", sub: "dd/mm/yyyy", width: 115, isDate: true, placeholder: "01/01/2027" },
+      { key: "so_hd_cu", label: "Số HĐ cũ", sub: "Thanh lý", width: 135, placeholder: "THB-013/HĐLĐ" },
+      { key: "ngay_ky_hd_cu", label: "Ngày ký HĐ cũ", sub: "dd/mm/yyyy", width: 110, isDate: true, placeholder: "11/11/2026" },
+      { key: "ngay_chot_luong", label: "Chốt lương đến", sub: "dd/mm/yyyy", width: 110, isDate: true, placeholder: "31/12/2026" }
+    );
+  }
+
+  const seenC = new Set();
+  for (const t of selected) {
+    for (const cf of t.custom_fields || []) {
+      if (!seenC.has(cf.key)) {
+        seenC.add(cf.key);
+        cols.push({
+          key: `cf:${cf.key}`,
+          cfKey: cf.key,
+          label: cf.label,
+          sub: "Ô tùy chỉnh",
+          width: 150,
+          placeholder: cf.sample || "",
+        });
+      }
+    }
+  }
+  return cols;
+}
+
+function escAttr(v) {
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function getRowFieldValue(row, col) {
+  if (col.cfKey) return (row.custom_fields && row.custom_fields[col.cfKey]) || "";
+  return row[col.key] ?? "";
+}
+
+function setRowFieldValue(row, col, val) {
+  if (col.cfKey) {
+    if (!row.custom_fields) row.custom_fields = {};
+    row.custom_fields[col.cfKey] = val;
+  } else {
+    row[col.key] = val;
+  }
+}
+
+function recomputeQuickAddress(row) {
+  const shortMode = document.getElementById("qeOptShortAddress")?.checked;
+  const parts = [];
+  if ((row.tt_detail || "").trim()) parts.push(row.tt_detail.trim());
+  if ((row.tt_ward || "").trim()) parts.push(shortMode ? stripAdminPrefix(row.tt_ward.trim()) : row.tt_ward.trim());
+  if ((row.tt_province || "").trim()) parts.push(shortMode ? stripAdminPrefix(row.tt_province.trim()) : row.tt_province.trim());
+  if (parts.length) row.thuong_tru = parts.join(", ");
+}
+
+function recomputeQuickEndDate(row) {
+  const minusOne = document.getElementById("qeOptMinusOne")?.checked ?? true;
+  const end = computeEndDate(row.ngay_bat_dau, row.thoi_han_value, row.thoi_han_unit, minusOne);
+  if (end) row.ngay_ket_thuc = end;
+}
+
+function getFilledQuickRows() {
+  return state.quickRows
+    .filter((r) => (r.ho_ten || "").trim().length > 0)
+    .map((r) => JSON.parse(JSON.stringify(r)));
+}
+
+function updateQuickEntryCounters() {
+  const total = state.quickRows.length;
+  const filled = state.quickRows.filter((r) => (r.ho_ten || "").trim().length > 0).length;
+  const pill = document.getElementById("quickRowCountPill");
+  if (pill) pill.textContent = filled > 0 ? `${filled}/${total} người` : `${total} dòng`;
+
+  const pushLbl = document.getElementById("btnQePushLabel");
+  if (pushLbl) pushLbl.textContent = `Đưa vào danh sách chờ (${filled} người)`;
+
+  const expBtn = document.getElementById("btnQeExportDirect");
+  const expLbl = document.getElementById("btnQeExportLabel");
+  const nTpl = state.selectedTemplateIds.length;
+  if (expBtn) expBtn.disabled = filled === 0 || nTpl === 0;
+  if (expLbl) {
+    expLbl.textContent =
+      filled > 0 && nTpl > 0
+        ? `Xuất ${filled * nTpl} file Word (${filled} người)`
+        : "Xuất trực tiếp từ bảng (0 người)";
+  }
+}
+
+function renderQuickEntry() {
+  const thead = document.getElementById("qeThead");
+  const tbody = document.getElementById("qeTbody");
+  if (!thead || !tbody) return;
+
+  const cols = getQuickColumns();
+
+  thead.innerHTML = `
+    <tr>
+      <th class="qe-sticky-0" style="text-align:center">STT</th>
+      ${cols
+        .map(
+          (c) =>
+            `<th class="${c.sticky === 1 ? "qe-sticky-1" : ""}" style="min-width:${c.width}px;width:${c.width}px">${c.label}${c.sub ? `<span class="qe-th-sub">${c.sub}</span>` : ""}</th>`
+        )
+        .join("")}
+      <th style="min-width:74px;text-align:center">Thao tác</th>
+    </tr>
+  `;
+
+  tbody.innerHTML = state.quickRows
+    .map((row, rIdx) => {
+      const isFilled = (row.ho_ten || "").trim().length > 0;
+      const cellsHtml = cols
+        .map((c, cIdx) => {
+          const stickyCls = c.sticky === 1 ? "qe-sticky-1" : "";
+          if (c.isDuration) {
+            return `
+              <td class="${stickyCls}" data-r="${rIdx}" data-c="${cIdx}">
+                <div class="qe-dur-cell">
+                  <input type="number" min="1" max="120" class="qe-input qe-dur-val" data-r="${rIdx}" data-field="thoi_han_value" value="${escAttr(row.thoi_han_value || 1)}" />
+                  <select class="qe-dur-unit" data-r="${rIdx}" data-field="thoi_han_unit">
+                    <option value="years" ${row.thoi_han_unit === "years" ? "selected" : ""}>Năm</option>
+                    <option value="months" ${row.thoi_han_unit === "months" ? "selected" : ""}>Tháng</option>
+                  </select>
+                  <button type="button" class="qe-dur-pick-btn" data-r="${rIdx}" data-dur-pick="1" title="Chọn nhanh mốc thời hạn">▾</button>
+                </div>
+              </td>
+            `;
+          }
+          const val = getRowFieldValue(row, c);
+          const hasPicker = Boolean(c.picker);
+          return `
+            <td class="${stickyCls}" data-r="${rIdx}" data-c="${cIdx}">
+              <div class="qe-cell-wrap">
+                <input
+                  type="text"
+                  class="qe-input ${hasPicker ? "qe-has-picker" : ""} ${c.isDate ? "qe-date" : ""}"
+                  data-r="${rIdx}"
+                  data-c="${cIdx}"
+                  data-key="${escAttr(c.key)}"
+                  ${hasPicker ? `data-picker="${c.picker}"` : ""}
+                  ${c.isDate ? `maxlength="10"` : ""}
+                  value="${escAttr(val)}"
+                  placeholder="${escAttr(c.placeholder || "")}"
+                  autocomplete="off"
+                />
+                ${hasPicker ? `<span class="qe-caret">▾</span>` : ""}
+              </div>
+            </td>
+          `;
+        })
+        .join("");
+
+      return `
+        <tr data-r="${rIdx}" class="${isFilled ? "qe-row-filled" : ""}">
+          <td class="qe-sticky-0 qe-col-stt">${rIdx + 1}</td>
+          ${cellsHtml}
+          <td>
+            <div class="qe-row-ops">
+              <button type="button" class="qe-op-btn" data-qe-dup="${rIdx}" title="Nhân bản dòng này">⧉</button>
+              <button type="button" class="qe-op-btn danger" data-qe-del="${rIdx}" title="Xóa dòng này">&times;</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  updateQuickEntryCounters();
+}
+
+function syncQuickRowDomFields(rIdx, keys) {
+  const tbody = document.getElementById("qeTbody");
+  if (!tbody) return;
+  const row = state.quickRows[rIdx];
+  if (!row) return;
+  for (const key of keys) {
+    const inp = tbody.querySelector(`.qe-input[data-r="${rIdx}"][data-key="${CSS.escape(key)}"]`);
+    if (inp && inp !== document.activeElement) {
+      inp.value = row[key] ?? "";
+    }
+  }
+  const tr = tbody.querySelector(`tr[data-r="${rIdx}"]`);
+  if (tr) tr.classList.toggle("qe-row-filled", (row.ho_ten || "").trim().length > 0);
+  updateQuickEntryCounters();
+}
+
+// --- Floating Smart Dropdown Portal ---
+
+function getQePickerItems(pickerType, rowIdx) {
+  const row = state.quickRows[rowIdx] || {};
+  if (pickerType === "vn_province_short") {
+    return state.vnAdmin.map((p) => ({
+      value: p.short,
+      label: p.short,
+      short: p.short,
+      sub: `${p.name} (${(p.wards || []).length} xã/phường)`,
+    }));
+  }
+  if (pickerType === "vn_province_full") {
+    return state.vnAdmin.map((p) => ({
+      value: p.name,
+      label: p.name,
+      short: p.short,
+      sub: `${(p.wards || []).length} xã/phường mới`,
+      raw: p,
+    }));
+  }
+  if (pickerType === "vn_ward") {
+    const prov = state.vnAdmin.find(
+      (p) => p.name === row.tt_province || p.short === row.tt_province || normVN(p.short) === normVN(row.tt_province)
+    );
+    if (prov) {
+      return (prov.wards || []).map((w) => ({
+        value: w,
+        label: w,
+        short: stripAdminPrefix(w),
+        sub: prov.short,
+        province: prov,
+      }));
+    }
+    const all = [];
+    for (const p of state.vnAdmin) {
+      for (const w of p.wards || []) {
+        all.push({ value: w, label: w, short: stripAdminPrefix(w), sub: p.short, province: p });
+      }
+    }
+    return all;
+  }
+  if (pickerType === "durations") {
+    return (state.options.durations || []).map((d) => ({
+      value: d.label,
+      label: d.label,
+      short: d.label,
+      sub: d.unit === "years" ? `${d.value * 12} tháng` : "",
+      dval: d.value,
+      dunit: d.unit,
+    }));
+  }
+  const list = state.options[pickerType] || [];
+  return list.map((x) => ({
+    value: x,
+    label: pickerType === "salaries" ? `${x} đ` : x,
+    short: x,
+    sub: "",
+  }));
+}
+
+function positionQeDropdown(anchorEl) {
+  const dd = document.getElementById("qeFloatingDd");
+  if (!dd || !anchorEl) return;
+  const rect = anchorEl.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const ddWidth = Math.max(rect.width, 220);
+  let left = rect.left;
+  if (left + ddWidth > vw - 12) left = Math.max(12, vw - ddWidth - 12);
+
+  dd.style.width = `${Math.min(ddWidth, 340)}px`;
+  dd.style.left = `${left}px`;
+
+  const spaceBelow = vh - rect.bottom - 12;
+  if (spaceBelow < 210 && rect.top > 240) {
+    dd.style.top = "auto";
+    dd.style.bottom = `${vh - rect.top + 4}px`;
+  } else {
+    dd.style.bottom = "auto";
+    dd.style.top = `${rect.bottom + 4}px`;
+  }
+}
+
+function openQeDropdown(anchorEl, rowIdx, colKey, pickerType, query) {
+  const dd = document.getElementById("qeFloatingDd");
+  const allItems = getQePickerItems(pickerType, rowIdx);
+  const q = normVN(query);
+
+  let filtered;
+  if (!q || pickerType === "durations") {
+    filtered = allItems.slice(0, 65);
+  } else {
+    const s1 = [];
+    const s2 = [];
+    const s3 = [];
+    for (const it of allItems) {
+      const sn = normVN(it.short || stripAdminPrefix(it.label));
+      const fn = normVN(it.label);
+      if (sn.startsWith(q)) s1.push(it);
+      else if (fn.startsWith(q)) s2.push(it);
+      else if (fn.includes(q) || sn.includes(q)) s3.push(it);
+    }
+    filtered = [...s1, ...s2, ...s3].slice(0, 65);
+  }
+
+  qeDdState.open = true;
+  qeDdState.rowIdx = rowIdx;
+  qeDdState.colKey = colKey;
+  qeDdState.pickerType = pickerType;
+  qeDdState.anchorEl = anchorEl;
+  qeDdState.items = filtered;
+  qeDdState.activeIdx = filtered.length ? 0 : -1;
+
+  const canSaveNew = ["positions", "salaries", "departments", "issue_places"].includes(pickerType);
+  const rawQuery = (query || "").trim();
+  const formattedQuery = pickerType === "salaries" ? formatMoneyDots(rawQuery) || rawQuery : rawQuery;
+  const alreadyExists =
+    !formattedQuery ||
+    (state.options[pickerType] || []).some((x) => normVN(x) === normVN(formattedQuery));
+
+  let html = "";
+  if (!filtered.length) {
+    html += `<div class="combo-empty">Không thấy gợi ý — bạn vẫn có thể giữ nguyên chữ đã gõ</div>`;
+  } else {
+    html += filtered
+      .map(
+        (it, idx) => `
+        <div class="combo-item ${idx === qeDdState.activeIdx ? "highlighted" : ""}" data-qdd-idx="${idx}">
+          <span><strong>${escAttr(it.label)}</strong></span>
+          ${it.sub ? `<span class="combo-sub">${escAttr(it.sub)}</span>` : ""}
+        </div>
+      `
+      )
+      .join("");
+  }
+
+  if (canSaveNew && formattedQuery && !alreadyExists) {
+    html += `<button type="button" class="qe-dd-save-btn" data-qdd-save="${escAttr(formattedQuery)}">+ Lưu "${escAttr(formattedQuery)}" vào danh sách chọn nhanh</button>`;
+  } else if (canSaveNew) {
+    html += `<button type="button" class="qe-dd-save-btn" data-qdd-add-modal="1">+ Thêm mục mới vào danh sách...</button>`;
+  }
+
+  dd.innerHTML = html;
+  dd.classList.remove("hidden");
+  positionQeDropdown(anchorEl);
+}
+
+function closeQeDropdown() {
+  const dd = document.getElementById("qeFloatingDd");
+  if (dd) dd.classList.add("hidden");
+  qeDdState.open = false;
+  qeDdState.anchorEl = null;
+}
+
+function highlightQeDropdownItem() {
+  const dd = document.getElementById("qeFloatingDd");
+  if (!dd) return;
+  dd.querySelectorAll(".combo-item").forEach((el, i) => {
+    el.classList.toggle("highlighted", i === qeDdState.activeIdx);
+    if (i === qeDdState.activeIdx) el.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function pickQeDropdownItem(idx) {
+  const it = qeDdState.items[idx];
+  if (!it) return;
+  const rIdx = qeDdState.rowIdx;
+  const row = state.quickRows[rIdx];
+  if (!row) return;
+  const pType = qeDdState.pickerType;
+
+  if (pType === "durations") {
+    row.thoi_han_value = it.dval;
+    row.thoi_han_unit = it.dunit;
+    recomputeQuickEndDate(row);
+    closeQeDropdown();
+    renderQuickEntry();
+    return;
+  }
+
+  if (pType === "vn_province_full") {
+    row.tt_province = it.value;
+    row.tt_ward = "";
+    recomputeQuickAddress(row);
+    if (qeDdState.anchorEl) qeDdState.anchorEl.value = it.value;
+    syncQuickRowDomFields(rIdx, ["tt_ward", "thuong_tru"]);
+    closeQeDropdown();
+    // Auto-jump to ward cell for super-fast address entry!
+    const wardInp = document.querySelector(`#qeTbody .qe-input[data-r="${rIdx}"][data-key="tt_ward"]`);
+    if (wardInp) wardInp.focus();
+    return;
+  }
+
+  if (pType === "vn_ward") {
+    row.tt_ward = it.value;
+    if (!row.tt_province && it.province) {
+      row.tt_province = it.province.name;
+    }
+    recomputeQuickAddress(row);
+    if (qeDdState.anchorEl) qeDdState.anchorEl.value = it.value;
+    syncQuickRowDomFields(rIdx, ["tt_province", "thuong_tru"]);
+    closeQeDropdown();
+    return;
+  }
+
+  row[qeDdState.colKey] = it.value;
+  if (qeDdState.anchorEl) qeDdState.anchorEl.value = it.value;
+  closeQeDropdown();
+  syncQuickRowDomFields(rIdx, [qeDdState.colKey]);
+}
+
+function incrementCodeString(code, step) {
+  const m = String(code || "").trim().match(/^(.*?)(\d+)$/);
+  if (!m) return code;
+  const prefix = m[1];
+  const numStr = m[2];
+  const next = String(Number(numStr) + step).padStart(numStr.length, "0");
+  return prefix + next;
+}
+
+function handleQuickPaste(e, startRow, startCol) {
+  const text = (e.clipboardData || window.clipboardData)?.getData("text");
+  if (!text || (!text.includes("\t") && !text.includes("\n"))) return;
+  e.preventDefault();
+
+  const cols = getQuickColumns();
+  const rawLines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  while (rawLines.length && rawLines[rawLines.length - 1] === "") rawLines.pop();
+  if (!rawLines.length) return;
+
+  while (state.quickRows.length < startRow + rawLines.length) {
+    state.quickRows.push(createBlankQuickRow());
+  }
+
+  rawLines.forEach((line, rOff) => {
+    const cells = line.split("\t");
+    const row = state.quickRows[startRow + rOff];
+    let addrTouched = false;
+    let dateTouched = false;
+
+    cells.forEach((rawCell, cOff) => {
+      const col = cols[startCol + cOff];
+      if (!col) return;
+      let val = rawCell.trim();
+      if (col.isDuration) {
+        const m = val.match(/(\d+)\s*(năm|nam|tháng|thang|y|m)?/i);
+        if (m) {
+          row.thoi_han_value = Number(m[1]) || 1;
+          const u = (m[2] || "").toLowerCase();
+          row.thoi_han_unit = u.startsWith("t") || u === "m" ? "months" : "years";
+          dateTouched = true;
+        }
+        return;
+      }
+      if (col.isMoney && val) {
+        val = formatMoneyDots(val) || val;
+      }
+      setRowFieldValue(row, col, val);
+      if (col.key === "tt_province" || col.key === "tt_ward" || col.key === "tt_detail") addrTouched = true;
+      if (col.key === "ngay_bat_dau") dateTouched = true;
+    });
+
+    if (addrTouched && !cells[cols.findIndex((c) => c.key === "thuong_tru") - startCol]) {
+      recomputeQuickAddress(row);
+    }
+    if (dateTouched) {
+      recomputeQuickEndDate(row);
+    }
+  });
+
+  closeQeDropdown();
+  renderQuickEntry();
+  toast(`Đã dán ${rawLines.length} dòng từ Excel vào bảng!`, "success");
+}
+
+function setEntryMode(mode) {
+  state.entryMode = mode;
+  const isQuick = mode === "quick";
+  document.getElementById("singleFormPane").classList.toggle("hidden", isQuick);
+  document.getElementById("quickEntryPane").classList.toggle("hidden", !isQuick);
+  document.getElementById("tabModeForm").classList.toggle("active", !isQuick);
+  document.getElementById("tabModeQuick").classList.toggle("active", isQuick);
+  document.getElementById("tabModeForm").setAttribute("aria-selected", String(!isQuick));
+  document.getElementById("tabModeQuick").setAttribute("aria-selected", String(isQuick));
+  document.getElementById("btnToggleWideQuick").classList.toggle("hidden", !isQuick);
+
+  if (!isQuick) {
+    closeQeDropdown();
+    document.body.classList.remove("wide-quick-mode");
+    const lbl = document.getElementById("wideQuickLabel");
+    if (lbl) lbl.textContent = "Mở rộng bảng";
+  } else {
+    if (!state.quickRows.length) {
+      for (let i = 0; i < 5; i++) state.quickRows.push(createBlankQuickRow());
+    }
+    renderQuickEntry();
+  }
+}
+
+function initQuickEntry() {
+  for (let i = 0; i < 5; i++) state.quickRows.push(createBlankQuickRow());
+  updateQuickEntryCounters();
+
+  // Mode Tabs
+  document.querySelectorAll("[data-entry-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => setEntryMode(btn.dataset.entryMode));
+  });
+
+  // Wide mode toggle
+  document.getElementById("btnToggleWideQuick").addEventListener("click", () => {
+    const isWide = document.body.classList.toggle("wide-quick-mode");
+    document.getElementById("wideQuickLabel").textContent = isWide ? "Thu gọn bảng" : "Mở rộng bảng";
+  });
+
+  // Add 1 / 5 rows
+  document.getElementById("btnQeAdd1").addEventListener("click", () => {
+    state.quickRows.push(createBlankQuickRow());
+    renderQuickEntry();
+    const lastIdx = state.quickRows.length - 1;
+    const inp = document.querySelector(`#qeTbody .qe-input[data-r="${lastIdx}"][data-key="ho_ten"]`);
+    if (inp) inp.focus();
+  });
+
+  document.getElementById("btnQeAdd5").addEventListener("click", () => {
+    for (let i = 0; i < 5; i++) state.quickRows.push(createBlankQuickRow());
+    renderQuickEntry();
+    toast(`Đã thêm 5 dòng trống (tổng ${state.quickRows.length} dòng)`, "info");
+  });
+
+  // Fill Down from Row 1
+  document.getElementById("btnQeFillDown").addEventListener("click", () => {
+    if (state.quickRows.length < 2) return;
+    const src = state.quickRows[0];
+    for (let i = 1; i < state.quickRows.length; i++) {
+      const r = state.quickRows[i];
+      r.noi_cap = src.noi_cap;
+      r.chuc_danh = src.chuc_danh;
+      r.phong_ban = src.phong_ban;
+      r.luong = src.luong;
+      r.ngay_bat_dau = src.ngay_bat_dau;
+      r.thoi_han_value = src.thoi_han_value;
+      r.thoi_han_unit = src.thoi_han_unit;
+      r.ngay_ket_thuc = src.ngay_ket_thuc;
+      r.loai_hd_cham_dut = src.loai_hd_cham_dut;
+      r.ngay_don_nghi = src.ngay_don_nghi;
+      r.ngay_cham_dut = src.ngay_cham_dut;
+      r.ngay_chot_luong = src.ngay_chot_luong;
+      if (src.so_hd && /\d+$/.test(src.so_hd.trim())) {
+        r.so_hd = incrementCodeString(src.so_hd, i);
+      }
+    }
+    renderQuickEntry();
+    toast("Đã điền các cột chung (Chức vụ, Lương, Ngày, Thời hạn, Số HĐ tăng dần) xuống toàn bộ bảng!", "success");
+  });
+
+  // Demo 3 rows
+  document.getElementById("btnQeFillDemo").addEventListener("click", () => {
+    const start = todayVN();
+    const activeTpl = state.templates.find((t) => state.selectedTemplateIds.includes(t.id));
+    const dv = activeTpl?.default_duration?.value || 1;
+    const du = activeTpl?.default_duration?.unit || "years";
+    const m1 = document.getElementById("qeOptMinusOne").checked;
+    const end = computeEndDate(start, dv, du, m1);
+
+    const samples = [
+      {
+        ho_ten: "Nguyễn Minh Anh", so_hd: "821", ngay_sinh: "14/05/2001", cccd: "001301029481",
+        ngay_cap: "12/04/2023", noi_cap: "Cục CS", que_quan: "Hà Nội",
+        tt_province: "Thành phố Hà Nội", tt_ward: "Phường Yên Nghĩa", tt_detail: "Tổ 4",
+        thuong_tru: "Tổ 4, Phường Yên Nghĩa, Thành phố Hà Nội",
+        chuc_danh: "Chăm sóc khách hàng", phong_ban: "Phòng CRM", luong: "7.000.000",
+      },
+      {
+        ho_ten: "Trần Quốc Bảo", so_hd: "822", ngay_sinh: "22/09/1999", cccd: "025099014820",
+        ngay_cap: "05/08/2022", noi_cap: "Cục CS", que_quan: "Phú Thọ",
+        tt_province: "Tỉnh Phú Thọ", tt_ward: "Phường Việt Trì", tt_detail: "Khu 2",
+        thuong_tru: "Khu 2, Phường Việt Trì, Tỉnh Phú Thọ",
+        chuc_danh: "Kỹ thuật viên GJ", phong_ban: "Xưởng Dịch vụ", luong: "5.800.000",
+      },
+      {
+        ho_ten: "Lê Thị Thu Hà", so_hd: "823", ngay_sinh: "03/11/2002", cccd: "010302008192",
+        ngay_cap: "19/01/2024", noi_cap: "Bộ Công an", que_quan: "Lào Cai",
+        tt_province: "Tỉnh Lào Cai", tt_ward: "Phường Lào Cai", tt_detail: "Tổ 8",
+        thuong_tru: "Tổ 8, Phường Lào Cai, Tỉnh Lào Cai",
+        chuc_danh: "Tư vấn bán hàng", phong_ban: "Phòng Kinh doanh", luong: "5.682.000",
+      },
+    ];
+    state.quickRows = samples.map((s) => ({
+      ...createBlankQuickRow(),
+      ...s,
+      ngay_bat_dau: start,
+      thoi_han_value: dv,
+      thoi_han_unit: du,
+      ngay_ket_thuc: end,
+    }));
+    while (state.quickRows.length < 5) state.quickRows.push(createBlankQuickRow());
+    renderQuickEntry();
+    toast("Đã điền thử 3 nhân sự mẫu vào bảng!", "info");
+  });
+
+  // Load from Queue into Grid
+  document.getElementById("btnQeLoadQueue").addEventListener("click", () => {
+    if (!state.people.length) {
+      toast("Danh sách chờ phía dưới đang trống!", "info");
+      return;
+    }
+    state.quickRows = state.people.map((p) => ({ ...createBlankQuickRow(), ...JSON.parse(JSON.stringify(p)) }));
+    while (state.quickRows.length < 5) state.quickRows.push(createBlankQuickRow());
+    renderQuickEntry();
+    toast(`Đã nạp ${state.people.length} người từ danh sách chờ lên bảng!`, "success");
+  });
+
+  // Clear Grid
+  document.getElementById("btnQeClear").addEventListener("click", () => {
+    const filled = state.quickRows.filter((r) => (r.ho_ten || "").trim()).length;
+    if (filled > 0 && !confirm(`Xóa toàn bộ dữ liệu đang nhập trong bảng (${filled} người)?`)) return;
+    state.quickRows = [];
+    for (let i = 0; i < 5; i++) state.quickRows.push(createBlankQuickRow());
+    renderQuickEntry();
+    toast("Đã làm mới bảng nhập nhanh!", "info");
+  });
+
+  // Address short / minus-one toggles
+  document.getElementById("qeOptShortAddress").addEventListener("change", () => {
+    state.quickRows.forEach(recomputeQuickAddress);
+    renderQuickEntry();
+  });
+
+  document.getElementById("qeOptMinusOne").addEventListener("change", () => {
+    state.quickRows.forEach(recomputeQuickEndDate);
+    renderQuickEntry();
+  });
+
+  // Push all filled rows to Queue
+  document.getElementById("btnQePushQueue").addEventListener("click", () => {
+    const filled = getFilledQuickRows();
+    if (!filled.length) {
+      toast("Bạn chưa nhập Họ và tên ở dòng nào trong bảng!", "error");
+      return;
+    }
+    state.people.push(...filled);
+    renderQueueTable();
+    toast(`Đã đưa ${filled.length} nhân sự vào danh sách chờ xuất (tổng ${state.people.length} người)!`, "success");
+  });
+
+  // Direct Export from Grid
+  document.getElementById("btnQeExportDirect").addEventListener("click", () => {
+    const filled = getFilledQuickRows();
+    if (!filled.length) {
+      toast("Vui lòng nhập ít nhất 1 nhân sự trong bảng!", "error");
+      return;
+    }
+    runExport(filled);
+  });
+
+  // Table delegated events
+  const tbody = document.getElementById("qeTbody");
+
+  tbody.addEventListener("focusin", (e) => {
+    const inp = e.target.closest(".qe-input");
+    if (!inp) return;
+    const picker = inp.dataset.picker;
+    if (picker) {
+      // On focus, show all options immediately if current value is empty or already matches an existing preset
+      const isPresetList = ["positions", "salaries", "departments", "issue_places", "termination_types", "durations"].includes(picker);
+      const curVal = (inp.value || "").trim();
+      const exactPreset = isPresetList && (state.options[picker] || []).some((x) => normVN(x) === normVN(curVal));
+      const initialQuery = isPresetList && (!curVal || exactPreset) ? "" : curVal;
+      openQeDropdown(inp, Number(inp.dataset.r), inp.dataset.key, picker, initialQuery);
+    } else {
+      closeQeDropdown();
+    }
+  });
+
+  tbody.addEventListener("input", (e) => {
+    const target = e.target;
+    const rIdx = Number(target.dataset.r);
+    const row = state.quickRows[rIdx];
+    if (!row) return;
+
+    if (target.dataset.field === "thoi_han_value") {
+      row.thoi_han_value = Number(target.value) || 1;
+      recomputeQuickEndDate(row);
+      syncQuickRowDomFields(rIdx, ["ngay_ket_thuc"]);
+      return;
+    }
+
+    const inp = target.closest(".qe-input");
+    if (!inp) return;
+    const key = inp.dataset.key;
+    if (!key) return;
+
+    // Auto-slash date
+    if (inp.classList.contains("qe-date")) {
+      const raw = inp.value.replace(/[^\d]/g, "").slice(0, 8);
+      let out = raw;
+      if (raw.length > 4) out = `${raw.slice(0, 2)}/${raw.slice(2, 4)}/${raw.slice(4)}`;
+      else if (raw.length > 2) out = `${raw.slice(0, 2)}/${raw.slice(2)}`;
+      inp.value = out;
+    }
+
+    if (key.startsWith("cf:")) {
+      if (!row.custom_fields) row.custom_fields = {};
+      row.custom_fields[key.slice(3)] = inp.value;
+    } else {
+      row[key] = inp.value;
+    }
+
+    if (key === "ho_ten") {
+      const tr = tbody.querySelector(`tr[data-r="${rIdx}"]`);
+      if (tr) tr.classList.toggle("qe-row-filled", inp.value.trim().length > 0);
+      updateQuickEntryCounters();
+    }
+    if (key === "tt_province" || key === "tt_ward" || key === "tt_detail") {
+      recomputeQuickAddress(row);
+      syncQuickRowDomFields(rIdx, ["thuong_tru"]);
+    }
+    if (key === "ngay_bat_dau") {
+      recomputeQuickEndDate(row);
+      syncQuickRowDomFields(rIdx, ["ngay_ket_thuc"]);
+    }
+    if (inp.dataset.picker) {
+      openQeDropdown(inp, rIdx, key, inp.dataset.picker, inp.value);
+    }
+  });
+
+  tbody.addEventListener("change", (e) => {
+    const sel = e.target.closest(".qe-dur-unit");
+    if (!sel) return;
+    const rIdx = Number(sel.dataset.r);
+    const row = state.quickRows[rIdx];
+    if (!row) return;
+    row.thoi_han_unit = sel.value;
+    recomputeQuickEndDate(row);
+    syncQuickRowDomFields(rIdx, ["ngay_ket_thuc"]);
+  });
+
+  tbody.addEventListener("focusout", (e) => {
+    const inp = e.target.closest(".qe-input");
+    if (!inp) return;
+    if (inp.dataset.key === "luong") {
+      const fmt = formatMoneyDots(inp.value);
+      if (fmt) {
+        inp.value = fmt;
+        const rIdx = Number(inp.dataset.r);
+        if (state.quickRows[rIdx]) state.quickRows[rIdx].luong = fmt;
+      }
+    }
+  });
+
+  tbody.addEventListener("click", (e) => {
+    const inpClick = e.target.closest(".qe-input[data-picker]");
+    if (inpClick && !qeDdState.open) {
+      const picker = inpClick.dataset.picker;
+      const isPresetList = ["positions", "salaries", "departments", "issue_places", "termination_types", "durations"].includes(picker);
+      openQeDropdown(inpClick, Number(inpClick.dataset.r), inpClick.dataset.key, picker, isPresetList ? "" : inpClick.value);
+      return;
+    }
+    const durBtn = e.target.closest("[data-dur-pick]");
+    if (durBtn) {
+      e.stopPropagation();
+      const rIdx = Number(durBtn.dataset.r);
+      openQeDropdown(durBtn, rIdx, "thoi_han", "durations", "");
+      return;
+    }
+    const dupBtn = e.target.closest("[data-qe-dup]");
+    if (dupBtn) {
+      const rIdx = Number(dupBtn.dataset.qeDup);
+      const copy = JSON.parse(JSON.stringify(state.quickRows[rIdx]));
+      if (copy.so_hd && /\d+$/.test(copy.so_hd.trim())) {
+        copy.so_hd = incrementCodeString(copy.so_hd, 1);
+      }
+      state.quickRows.splice(rIdx + 1, 0, copy);
+      renderQuickEntry();
+      return;
+    }
+    const delBtn = e.target.closest("[data-qe-del]");
+    if (delBtn) {
+      const rIdx = Number(delBtn.dataset.qeDel);
+      if (state.quickRows.length <= 1) {
+        state.quickRows[0] = createBlankQuickRow();
+      } else {
+        state.quickRows.splice(rIdx, 1);
+      }
+      closeQeDropdown();
+      renderQuickEntry();
+    }
+  });
+
+  tbody.addEventListener("keydown", (e) => {
+    const inp = e.target.closest(".qe-input");
+    if (!inp) return;
+
+    if (qeDdState.open && qeDdState.anchorEl === inp) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (qeDdState.items.length) {
+          qeDdState.activeIdx = (qeDdState.activeIdx + 1) % qeDdState.items.length;
+          highlightQeDropdownItem();
+        }
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (qeDdState.items.length) {
+          qeDdState.activeIdx = (qeDdState.activeIdx - 1 + qeDdState.items.length) % qeDdState.items.length;
+          highlightQeDropdownItem();
+        }
+        return;
+      }
+      if (e.key === "Enter" && qeDdState.activeIdx >= 0 && qeDdState.items.length) {
+        e.preventDefault();
+        pickQeDropdownItem(qeDdState.activeIdx);
+        return;
+      }
+      if (e.key === "Escape") {
+        closeQeDropdown();
+        return;
+      }
+    }
+
+    // Excel-style vertical navigation with Enter / ArrowUp / ArrowDown
+    const rIdx = Number(inp.dataset.r);
+    const key = inp.dataset.key;
+    if (!key) return;
+    if (e.key === "Enter" || (e.key === "ArrowDown" && !qeDdState.open)) {
+      e.preventDefault();
+      if (rIdx + 1 >= state.quickRows.length && e.key === "Enter") {
+        state.quickRows.push(createBlankQuickRow());
+        renderQuickEntry();
+      }
+      const next = tbody.querySelector(`.qe-input[data-r="${rIdx + 1}"][data-key="${CSS.escape(key)}"]`);
+      if (next) next.focus();
+    } else if (e.key === "ArrowUp" && !qeDdState.open && rIdx > 0) {
+      e.preventDefault();
+      const prev = tbody.querySelector(`.qe-input[data-r="${rIdx - 1}"][data-key="${CSS.escape(key)}"]`);
+      if (prev) prev.focus();
+    }
+  });
+
+  tbody.addEventListener("paste", (e) => {
+    const inp = e.target.closest(".qe-input");
+    if (!inp || inp.dataset.c === undefined) return;
+    handleQuickPaste(e, Number(inp.dataset.r), Number(inp.dataset.c));
+  });
+
+  // Floating Dropdown click
+  const dd = document.getElementById("qeFloatingDd");
+  dd.addEventListener("mousedown", (e) => {
+    const addModalBtn = e.target.closest("[data-qdd-add-modal]");
+    if (addModalBtn) {
+      e.preventDefault();
+      const cat = qeDdState.pickerType;
+      state.qePendingAddTarget = { rowIdx: qeDdState.rowIdx, colKey: qeDdState.colKey };
+      closeQeDropdown();
+      openQuickAdd(cat);
+      return;
+    }
+    const saveBtn = e.target.closest("[data-qdd-save]");
+    if (saveBtn) {
+      e.preventDefault();
+      const val = saveBtn.dataset.qddSave;
+      const saved = saveNewOption(qeDdState.pickerType, val);
+      const row = state.quickRows[qeDdState.rowIdx];
+      if (row && qeDdState.colKey) {
+        row[qeDdState.colKey] = saved;
+        if (qeDdState.anchorEl) qeDdState.anchorEl.value = saved;
+      }
+      closeQeDropdown();
+      toast(`Đã lưu "${saved}" vào danh sách chọn nhanh!`, "success");
+      return;
+    }
+    const item = e.target.closest("[data-qdd-idx]");
+    if (item) {
+      e.preventDefault();
+      pickQeDropdownItem(Number(item.dataset.qddIdx));
+    }
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    if (!qeDdState.open) return;
+    if (e.target.closest("#qeFloatingDd") || e.target === qeDdState.anchorEl) return;
+    closeQeDropdown();
+  });
+
+  const wrap = document.getElementById("qeTableWrap");
+  wrap.addEventListener("scroll", () => {
+    if (qeDdState.open && qeDdState.anchorEl) positionQeDropdown(qeDdState.anchorEl);
+  });
+  window.addEventListener("resize", () => {
+    if (qeDdState.open && qeDdState.anchorEl) positionQeDropdown(qeDdState.anchorEl);
+  });
+  window.addEventListener("scroll", () => {
+    if (qeDdState.open && qeDdState.anchorEl) positionQeDropdown(qeDdState.anchorEl);
   });
 }
 
