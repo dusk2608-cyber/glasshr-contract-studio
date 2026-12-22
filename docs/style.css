@@ -2069,3 +2069,91 @@ body[data-theme="dark"] .qe-floating-dd {
   border-color: rgba(56, 189, 248, 0.35);
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
 }
+
+/* Bundle Export Bar: HDCT + HD Dao tao (3 years) */
+.bundle-training-bar {
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.11), rgba(14, 165, 233, 0.10));
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  transition: all 0.2s ease;
+}
+
+.bundle-training-bar.checked {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.20), rgba(14, 165, 233, 0.17));
+  border-color: rgba(16, 185, 129, 0.62);
+  box-shadow: 0 6px 20px rgba(16, 185, 129, 0.14);
+}
+
+.bundle-toggle-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.bundle-toggle-wrap input {
+  display: none;
+}
+
+.bundle-toggle-wrap .toggle-track {
+  flex-shrink: 0;
+}
+
+.bundle-toggle-wrap input:checked + .toggle-track {
+  background: linear-gradient(135deg, #059669, #10b981);
+}
+
+.bundle-toggle-wrap input:checked + .toggle-track .toggle-thumb {
+  transform: translateX(14px);
+}
+
+.bundle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bundle-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.bundle-pill {
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  color: #047857;
+}
+
+.bundle-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+body[data-theme="dark"] .bundle-training-bar {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(14, 165, 233, 0.12));
+  border-color: rgba(52, 211, 153, 0.32);
+}
+
+body[data-theme="dark"] .bundle-training-bar.checked {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(14, 165, 233, 0.20));
+  border-color: rgba(52, 211, 153, 0.62);
+}
+
+body[data-theme="dark"] .bundle-pill {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #6ee7b7;
+}

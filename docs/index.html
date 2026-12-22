@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css?v=6" />
+  <link rel="stylesheet" href="./style.css?v=7" />
 </head>
 <body>
   <!-- Ambient frosted-glass backdrop -->
@@ -188,6 +188,23 @@
                 <span id="wideQuickLabel">Mở rộng bảng</span>
               </button>
             </div>
+          </div>
+
+          <!-- Bundle Option: Export HDCT together with HD Dao tao (3 years) -->
+          <div class="bundle-training-bar hidden" id="bundleTrainingBar">
+            <label class="bundle-toggle-wrap">
+              <input type="checkbox" id="optBundleTraining" />
+              <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              <div class="bundle-text">
+                <div class="bundle-title">
+                  <span>Xuất chung với <strong>Hợp đồng đào tạo (Mẫu 6)</strong></span>
+                  <span class="bundle-pill">Tự động giữ chuẩn 3 năm (36 tháng)</span>
+                </div>
+                <div class="bundle-sub" id="bundlePreviewSub">
+                  Lấy nguyên toàn bộ thông tin đã nhập (Họ tên, Số HĐ, CCCD, Chức danh, Lương, bảng chi phí...) — riêng thời hạn HĐ Đào tạo tự tính đúng 3 năm.
+                </div>
+              </div>
+            </label>
           </div>
 
           <div id="singleFormPane">
@@ -646,6 +663,6 @@
 
   <script src="./vendor/jszip.min.js"></script>
   <script src="./docx_engine.js?v=3"></script>
-  <script src="./app.js?v=6"></script>
+  <script src="./app.js?v=7"></script>
 </body>
 </html>

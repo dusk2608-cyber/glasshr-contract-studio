@@ -225,13 +225,64 @@ function formatMoneyDots(str) {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 }
 
+function handleSmartDateInput(el, e) {
+  const prevVal = el.value;
+  const cursor = el.selectionStart ?? prevVal.length;
+  const isDeleting = Boolean(e && e.inputType && e.inputType.startsWith("delete"));
+
+  // Allow digits and '/', normalize '-' or '.' to '/'
+  const clean = prevVal.replace(/[-.]/g, "/").replace(/[^\d/]/g, "").slice(0, 10);
+  if (clean !== prevVal) {
+    const diff = prevVal.length - clean.length;
+    el.value = clean;
+    const pos = Math.max(0, cursor - diff);
+    try { el.setSelectionRange(pos, pos); } catch {}
+  }
+
+  // Never rearrange slashes while deleting or editing inside an existing date (e.g. changing day in 22/12/2026)
+  if (isDeleting) return;
+
+  // Auto-format only when typing pure digits (no '/' yet)
+  if (!clean.includes("/")) {
+    if (clean.length > 4) {
+      el.value = `${clean.slice(0, 2)}/${clean.slice(2, 4)}/${clean.slice(4, 8)}`;
+      try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
+    } else if (clean.length > 2) {
+      el.value = `${clean.slice(0, 2)}/${clean.slice(2)}`;
+      try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
+    }
+    return;
+  }
+
+  // Auto-insert second slash only when appending forward at the very end (e.g. "26/082" -> "26/08/2")
+  const parts = clean.split("/");
+  if (parts.length === 2 && parts[1].length > 2 && cursor === clean.length) {
+    el.value = `${parts[0]}/${parts[1].slice(0, 2)}/${parts[1].slice(2, 6)}`;
+    try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
+  }
+}
+
+function normalizeVnDateString(str) {
+  const s = (str || "").trim().replace(/[-.]/g, "/");
+  if (!s) return "";
+  if (/^\d{8}$/.test(s)) {
+    return `${s.slice(0, 2)}/${s.slice(2, 4)}/${s.slice(4, 8)}`;
+  }
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) {
+    return `${pad2(Number(m[1]))}/${pad2(Number(m[2]))}/${m[3]}`;
+  }
+  return s;
+}
+
 function autoSlashDateInput(el) {
-  el.addEventListener("input", () => {
-    const raw = el.value.replace(/[^\d]/g, "").slice(0, 8);
-    let out = raw;
-    if (raw.length > 4) out = `${raw.slice(0, 2)}/${raw.slice(2, 4)}/${raw.slice(4)}`;
-    else if (raw.length > 2) out = `${raw.slice(0, 2)}/${raw.slice(2)}`;
-    el.value = out;
+  el.addEventListener("input", (e) => handleSmartDateInput(el, e));
+  el.addEventListener("blur", () => {
+    const norm = normalizeVnDateString(el.value);
+    if (norm && norm !== el.value) {
+      el.value = norm;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
   });
 }
 
@@ -427,6 +478,7 @@ function updateActiveBanner() {
     titleEl.textContent = "Vui lòng chọn ít nhất 1 mẫu hợp đồng";
     descEl.textContent = "";
   }
+  updateBundleTrainingBar();
   updateExportButtons();
 }
 
@@ -684,14 +736,73 @@ function renderQueueTable() {
     .join("");
 }
 
+function isBundleTrainingActive() {
+  const hasHdct = state.selectedTemplateIds.includes("tpl_5_hdct");
+  const chk = document.getElementById("optBundleTraining");
+  return hasHdct && Boolean(chk && chk.checked);
+}
+
+function getEffectiveExportTemplateIds() {
+  const ids = [...state.selectedTemplateIds];
+  if (isBundleTrainingActive() && !ids.includes("tpl_6_hd_daotao")) {
+    ids.push("tpl_6_hd_daotao");
+  }
+  return ids;
+}
+
+function updateBundleTrainingBar() {
+  const bar = document.getElementById("bundleTrainingBar");
+  const chk = document.getElementById("optBundleTraining");
+  const sub = document.getElementById("bundlePreviewSub");
+  if (!bar || !chk) return;
+
+  const hasHdct = state.selectedTemplateIds.includes("tpl_5_hdct");
+  const manualHasTraining = state.selectedTemplateIds.includes("tpl_6_hd_daotao");
+  const showBar = hasHdct && !manualHasTraining;
+
+  bar.classList.toggle("hidden", !showBar);
+  if (!showBar && !hasHdct) {
+    chk.checked = false;
+  }
+  bar.classList.toggle("checked", showBar && chk.checked);
+
+  if (sub && showBar) {
+    const startStr = (document.getElementById("fNgayBatDau")?.value || "").trim() || todayVN();
+    const minusOne = document.getElementById("optMinusOneDay")?.checked ?? true;
+    const end3y = computeEndDate(startStr, 3, "years", minusOne);
+    sub.textContent = end3y
+      ? `Lấy nguyên thông tin đã nhập — riêng HĐ Đào tạo tự giữ đúng 3 năm (${startStr} → ${end3y}) & tự tính bảng chi phí.`
+      : "Lấy nguyên toàn bộ thông tin đã nhập — riêng thời hạn HĐ Đào tạo tự tính đúng 3 năm (36 tháng).";
+  }
+
+  // Update "Xuất nhanh người đang nhập" button text so user sees immediately
+  const quickBtn = document.getElementById("btnExportCurrent");
+  if (quickBtn) {
+    const svg = quickBtn.querySelector("svg")?.outerHTML || "";
+    const bundled = isBundleTrainingActive();
+    quickBtn.innerHTML = `${svg} ${bundled ? "Xuất nhanh (HĐCT + HĐ Đào tạo 3 năm)" : "Xuất nhanh người đang nhập"}`;
+  }
+}
+
 function updateExportButtons() {
   const nPeople = state.people.length;
-  const nTpl = state.selectedTemplateIds.length;
+  const effIds = getEffectiveExportTemplateIds();
+  const nTpl = effIds.length;
   const totalFiles = nPeople * nTpl;
   const btn = document.getElementById("btnExportAll");
   const lbl = document.getElementById("btnExportAllLabel");
+  const bundled = isBundleTrainingActive();
   btn.disabled = totalFiles === 0;
-  lbl.textContent = totalFiles > 0 ? `Xuất ${totalFiles} file Word (${nPeople} người)` : "Xuất file Word";
+  if (totalFiles > 0) {
+    lbl.textContent = bundled
+      ? `Xuất ${totalFiles} file Word (${nPeople} người • kèm HĐĐT 3 năm)`
+      : `Xuất ${totalFiles} file Word (${nPeople} người)`;
+  } else {
+    lbl.textContent = "Xuất file Word";
+  }
+  if (typeof updateQuickEntryCounters === "function") {
+    updateQuickEntryCounters();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -717,7 +828,8 @@ async function getTemplateArrayBuffer(tpl) {
 }
 
 async function runExport(peopleList) {
-  if (!state.selectedTemplateIds.length) {
+  const exportTemplateIds = getEffectiveExportTemplateIds();
+  if (!exportTemplateIds.length) {
     toast("Vui lòng chọn ít nhất 1 mẫu hợp đồng bên trái!", "error");
     return;
   }
@@ -728,6 +840,11 @@ async function runExport(peopleList) {
 
   const highlightChanges = document.getElementById("optHighlight").checked;
   const clearRedText = document.getElementById("optClearRed").checked;
+  const hasHdctInExport = exportTemplateIds.includes("tpl_5_hdct");
+  const minusOneForTraining =
+    state.entryMode === "quick"
+      ? (document.getElementById("qeOptMinusOne")?.checked ?? true)
+      : (document.getElementById("optMinusOneDay")?.checked ?? true);
 
   // Revoke previous object URLs
   for (const f of state.lastExportFiles) {
@@ -738,21 +855,44 @@ async function runExport(peopleList) {
   state.lastZipUrl = null;
 
   try {
-    const totalExpected = peopleList.length * state.selectedTemplateIds.length;
+    const totalExpected = peopleList.length * exportTemplateIds.length;
     toast(`Đang tạo ${totalExpected} file Word...`, "info");
 
     const bundleZip = new JSZip();
     const usedNames = new Set();
     const generated = [];
 
-    for (const tid of state.selectedTemplateIds) {
+    // Preload buffers for selected templates
+    const tplEntries = [];
+    for (const tid of exportTemplateIds) {
       const tpl = state.templates.find((t) => t.id === tid);
       if (!tpl) continue;
       const tplBuf = await getTemplateArrayBuffer(tpl);
+      tplEntries.push({ tpl, tplBuf });
+    }
 
-      for (let i = 0; i < peopleList.length; i++) {
-        const person = peopleList[i];
-        const pName = window.GlassDocxEngine.sanitizeFileName(person.ho_ten || `NhanSu_${i + 1}`);
+    // Group generated files per person so HĐCT + HĐ Đào tạo pairs appear together cleanly
+    for (let i = 0; i < peopleList.length; i++) {
+      const basePerson = peopleList[i];
+      for (const { tpl, tplBuf } of tplEntries) {
+        // When exporting HĐ Đào tạo alongside HĐCT, keep ALL employee data identical
+        // but ALWAYS enforce 3 years (36 months) duration for HĐ Đào tạo!
+        let personForTpl = basePerson;
+        let extraNote = "";
+        if (tpl.id === "tpl_6_hd_daotao" && hasHdctInExport) {
+          const startDate = normalizeVnDateString(basePerson.ngay_bat_dau) || todayVN();
+          const end3y = computeEndDate(startDate, 3, "years", minusOneForTraining);
+          personForTpl = {
+            ...basePerson,
+            ngay_bat_dau: startDate,
+            thoi_han_value: 3,
+            thoi_han_unit: "years",
+            ngay_ket_thuc: end3y || basePerson.ngay_ket_thuc,
+          };
+          extraNote = end3y ? ` • Thời hạn 3 năm (${startDate} → ${end3y})` : " • Thời hạn 3 năm";
+        }
+
+        const pName = window.GlassDocxEngine.sanitizeFileName(personForTpl.ho_ten || `NhanSu_${i + 1}`);
         const tShort = window.GlassDocxEngine.sanitizeFileName(tpl.short_name || tpl.name);
         const base = `${tShort} - ${pName}`;
         let fname = `${base}.docx`;
@@ -763,7 +903,7 @@ async function runExport(peopleList) {
         }
         usedNames.add(fname.toLowerCase());
 
-        const res = await window.GlassDocxEngine.generateDocxBlob(tplBuf, tpl, person, {
+        const res = await window.GlassDocxEngine.generateDocxBlob(tplBuf, tpl, personForTpl, {
           highlightChanges,
           clearRedText,
         });
@@ -774,7 +914,7 @@ async function runExport(peopleList) {
           url,
           replaced_count: res.replaced_count,
           person_name: res.person_name,
-          template_name: res.template_name,
+          template_name: res.template_name + extraNote,
         });
       }
     }
@@ -1122,9 +1262,17 @@ async function init() {
   document.querySelectorAll(".date-input").forEach(autoSlashDateInput);
 
   ["fNgayBatDau", "fThoiHanVal", "fThoiHanUnit", "optMinusOneDay"].forEach((id) => {
-    document.getElementById(id).addEventListener("input", () => { recalcEndDate(); syncDurationChips(); });
-    document.getElementById(id).addEventListener("change", () => { recalcEndDate(); syncDurationChips(); });
+    document.getElementById(id).addEventListener("input", () => { recalcEndDate(); syncDurationChips(); updateBundleTrainingBar(); });
+    document.getElementById(id).addEventListener("change", () => { recalcEndDate(); syncDurationChips(); updateBundleTrainingBar(); });
   });
+
+  const optBundle = document.getElementById("optBundleTraining");
+  if (optBundle) {
+    optBundle.addEventListener("change", () => {
+      updateBundleTrainingBar();
+      updateExportButtons();
+    });
+  }
 
   document.getElementById("fLuong").addEventListener("input", syncSalaryChips);
   document.getElementById("fLuong").addEventListener("blur", (e) => {
@@ -1727,13 +1875,18 @@ function updateQuickEntryCounters() {
 
   const expBtn = document.getElementById("btnQeExportDirect");
   const expLbl = document.getElementById("btnQeExportLabel");
-  const nTpl = state.selectedTemplateIds.length;
+  const effIds = getEffectiveExportTemplateIds();
+  const nTpl = effIds.length;
+  const bundled = isBundleTrainingActive();
   if (expBtn) expBtn.disabled = filled === 0 || nTpl === 0;
   if (expLbl) {
-    expLbl.textContent =
-      filled > 0 && nTpl > 0
-        ? `Xuất ${filled * nTpl} file Word (${filled} người)`
-        : "Xuất trực tiếp từ bảng (0 người)";
+    if (filled > 0 && nTpl > 0) {
+      expLbl.textContent = bundled
+        ? `Xuất ${filled * nTpl} file Word (${filled} người • kèm HĐĐT 3 năm)`
+        : `Xuất ${filled * nTpl} file Word (${filled} người)`;
+    } else {
+      expLbl.textContent = "Xuất trực tiếp từ bảng (0 người)";
+    }
   }
 }
 
@@ -2328,13 +2481,9 @@ function initQuickEntry() {
     const key = inp.dataset.key;
     if (!key) return;
 
-    // Auto-slash date
+    // Smart date input (never wipes month/year when editing day!)
     if (inp.classList.contains("qe-date")) {
-      const raw = inp.value.replace(/[^\d]/g, "").slice(0, 8);
-      let out = raw;
-      if (raw.length > 4) out = `${raw.slice(0, 2)}/${raw.slice(2, 4)}/${raw.slice(4)}`;
-      else if (raw.length > 2) out = `${raw.slice(0, 2)}/${raw.slice(2)}`;
-      inp.value = out;
+      handleSmartDateInput(inp, e);
     }
 
     if (key.startsWith("cf:")) {
@@ -2376,11 +2525,25 @@ function initQuickEntry() {
   tbody.addEventListener("focusout", (e) => {
     const inp = e.target.closest(".qe-input");
     if (!inp) return;
+    const rIdx = Number(inp.dataset.r);
+    if (inp.classList.contains("qe-date")) {
+      const norm = normalizeVnDateString(inp.value);
+      if (norm && norm !== inp.value) {
+        inp.value = norm;
+        const key = inp.dataset.key;
+        if (state.quickRows[rIdx] && key) {
+          state.quickRows[rIdx][key] = norm;
+          if (key === "ngay_bat_dau") {
+            recomputeQuickEndDate(state.quickRows[rIdx]);
+            syncQuickRowDomFields(rIdx, ["ngay_ket_thuc"]);
+          }
+        }
+      }
+    }
     if (inp.dataset.key === "luong") {
       const fmt = formatMoneyDots(inp.value);
       if (fmt) {
         inp.value = fmt;
-        const rIdx = Number(inp.dataset.r);
         if (state.quickRows[rIdx]) state.quickRows[rIdx].luong = fmt;
       }
     }
